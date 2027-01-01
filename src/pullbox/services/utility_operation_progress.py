@@ -81,6 +81,7 @@ def build_utility_operation_update(
     job: UtilityJob,
     *,
     current_item: UtilityJobItem | None = None,
+    recovered: bool = False,
 ) -> OperationProgressUpdate:
     """Build a shared progress snapshot from the utility queue's durable state."""
     job_state = JobState(job.state)
@@ -172,6 +173,13 @@ def build_utility_operation_update(
             unit=unit,
         ),
         item=_current_item(current_item),
+        work_clock=(
+            None
+            if job.job_type == JobType.SERIES_METADATA_SYNC or not job.started_at
+            else "recover"
+            if recovered
+            else "track"
+        ),
         detail_snapshot={
             **details,
             "job_type": str(job.job_type),
@@ -187,11 +195,12 @@ async def project_utility_operation_progress(
     job: UtilityJob,
     *,
     current_item: UtilityJobItem | None = None,
+    recovered: bool = False,
 ) -> None:
     """Persist the latest shared activity projection for a utility job."""
     await publish_operation_progress(
         session,
-        build_utility_operation_update(job, current_item=current_item),
+        build_utility_operation_update(job, current_item=current_item, recovered=recovered),
     )
 
 
@@ -221,7 +230,9 @@ async def reconcile_utility_activity(session: AsyncSession) -> None:
             continue
         if projected == _shared_state(JobState(job.state))[0]:
             continue
-        result = await publish_operation_progress(session, build_utility_operation_update(job))
+        result = await publish_operation_progress(
+            session, build_utility_operation_update(job, recovered=True)
+        )
         if job.is_terminal and job.completed_at:
             # Rebuilding a stale spinner must not restart the completion grace period.
             with suppress(ValueError):

@@ -172,7 +172,7 @@ async def test_related_values_preserve_names_roles_and_chapters_in_both_formats(
     assert one["keywords"] == ["Dark"] and one["keywords_source"] == "Series"
     assert one["arc_memberships"] == [{"name": "A / B", "position": 1, "total": 2}]
     assert one["story_arcs"] == [{"name": "A / B", "position": 1}]
-    assert one["story_arcs_source"] == "Story arcs"
+    assert one["story_arcs_source"] == "Tracked story arcs"
     assert two["arc_memberships"] == two["creators"] == one["locations"] == []
     assert two["story_arcs"] == [{"name": "Other", "position": 3}]
     flat = tmp_path / "result.csv"

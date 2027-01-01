@@ -47,6 +47,8 @@ class JobResponse(BaseModel):
     queue_position: int | None = None
     created_at: str | None = None
     started_at: str | None = None
+    elapsed_seconds: float | None = None
+    eta_seconds: int | None = None
     completed_at: str | None = None
     created_by: str | None = None
     error_message: str | None = None

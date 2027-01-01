@@ -253,8 +253,8 @@ async def process_dispatch_batches(
     logger: Any,
     timestamp_factory: Callable[[], str],
     project_progress: Callable[[str, str | None], Awaitable[None]] | None = None,
-) -> None:
-    """Checkpoint, lease, and process pending utility items in batches."""
+) -> bool:
+    """Return whether dispatch may fetch another window after this one."""
     for batch_start in range(0, len(pending_items), batch_size):
         async with session_factory() as session:
             checkpoint = await prepare_batch_checkpoint(
@@ -265,7 +265,7 @@ async def process_dispatch_batches(
             )
             utility_log_level = checkpoint.utility_log_level
             if not checkpoint.should_continue:
-                break
+                return False
 
         async with session_factory() as session:
             batch_items = await lease_dispatch_batch(
@@ -304,3 +304,4 @@ async def process_dispatch_batches(
         )
         if project_progress is not None:
             await project_progress(job_id, None)
+    return True

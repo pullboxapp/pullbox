@@ -13,7 +13,10 @@ import enum
 import inspect
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 class ExecutionMode(enum.StrEnum):
@@ -112,6 +115,10 @@ class JobExecutor(ABC):
 
     execution_mode: ExecutionMode = ExecutionMode.PROCESS
 
+    def independent_reads(self, job_config: dict[str, Any]) -> bool:
+        """Opt in only for side-effect-free async reads using independent sessions."""
+        return False
+
     async def process_item_async(
         self,
         item_data: dict[str, Any],
@@ -126,7 +133,7 @@ class JobExecutor(ABC):
         self,
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> Iterable[dict[str, Any]]:
         """Discover and return work items for this job.
 
         Each returned dict becomes one ``utility_job_items`` row. Must contain
@@ -242,7 +249,7 @@ class JobExecutor(ABC):
         self,
         job_config: dict[str, Any],
         job_context: dict[str, Any] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> Iterable[dict[str, Any]]:
         """Compatibility wrapper for generate_items during hook migration."""
         if _accepts_context(self.generate_items, expected_without_context=1):
             return await self.generate_items(job_config, job_context)

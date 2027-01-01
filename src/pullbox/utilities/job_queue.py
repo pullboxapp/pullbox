@@ -386,7 +386,6 @@ class JobQueueManager:
                     executor = started_job.executor
                     raw_config = started_job.raw_config
                     config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
-                    pending_items: list[UtilityJobItem]
                     job_context: dict[str, Any] | None = None
 
                     async with self._session_factory() as session:
@@ -410,7 +409,6 @@ class JobQueueManager:
                         if prepared_items is None:
                             continue
                         job_context = prepared_items.job_context
-                        pending_items = prepared_items.pending_items
                     except Exception as exc:
                         async with self._session_factory() as session:
                             await mark_item_generation_failed(
@@ -439,23 +437,28 @@ class JobQueueManager:
                     interrupted = False
                     dispatch_error: Exception | None = None
                     try:
-                        await process_dispatch_batches(
-                            session_factory=self._session_factory,
-                            job_id=job_id,
-                            job_type=job_type,
-                            executor=executor,
-                            config=config,
-                            job_context=job_context,
-                            summary=summary,
-                            pending_items=pending_items,
-                            batch_size=batch_size,
-                            worker_pool=worker_pool,
-                            get_utility_log_level=get_utility_log_level,
-                            persist_log=self._persist_utility_log,
-                            project_progress=self._project_dispatch_progress,
-                            logger=logger,
-                            timestamp_factory=lambda: datetime.now(UTC).isoformat(),
-                        )
+                        async for pending_items in prepared_items.windows(
+                            self._session_factory, job_id
+                        ):
+                            more = await process_dispatch_batches(
+                                session_factory=self._session_factory,
+                                job_id=job_id,
+                                job_type=job_type,
+                                executor=executor,
+                                config=config,
+                                job_context=job_context,
+                                summary=summary,
+                                pending_items=pending_items,
+                                batch_size=batch_size,
+                                worker_pool=worker_pool,
+                                get_utility_log_level=get_utility_log_level,
+                                persist_log=self._persist_utility_log,
+                                project_progress=self._project_dispatch_progress,
+                                logger=logger,
+                                timestamp_factory=lambda: datetime.now(UTC).isoformat(),
+                            )
+                            if not more:
+                                break
                     except asyncio.CancelledError:
                         interrupted = True
                     except Exception as exc:
@@ -573,7 +576,7 @@ class JobQueueManager:
                 else:
                     job.state = JobState.PAUSED
                     job.paused_at = datetime.now(UTC).isoformat()
-                await project_utility_operation_progress(session, job)
+                await project_utility_operation_progress(session, job, recovered=True)
                 committed_event(
                     session,
                     logger,

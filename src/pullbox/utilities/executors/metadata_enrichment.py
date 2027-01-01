@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -178,16 +179,28 @@ class _VerifiedItem(ProcessedItem):
 class EnrichmentExecutor(JobExecutor):
     execution_mode = ExecutionMode.ASYNC
 
+    def independent_reads(self, job_config: dict[str, Any]) -> bool:
+        return job_config.get("mode") == "preview" and not any(
+            job_config.get(flag)
+            for flag in (
+                "online_source",
+                "character_appearances",
+                "creator_credits",
+                "character_profiles",
+                "creator_profiles",
+            )
+        )
+
     async def build_job_context(self, session: Any, job_config: dict[str, Any]) -> dict[str, Any]:
         return {"factory": async_sessionmaker(session.bind, expire_on_commit=False)}
 
     async def generate_items(
         self, job_config: dict[str, Any], job_context: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
-        return [
+    ) -> Iterable[dict[str, Any]]:
+        return (
             {"operation": job_config["mode"], "index": index}
             for index in range(len(job_config["targets"]))
-        ]
+        )
 
     def process_item(
         self,

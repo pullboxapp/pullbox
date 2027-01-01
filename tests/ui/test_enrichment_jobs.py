@@ -1066,8 +1066,15 @@ async def test_page_recheck_keeps_the_filtered_page_through_apply_and_preview_ag
     assert "Comic Vine Local only" in page.text and "Field groups: Catalog page count" in page.text
     assert "Online lookup:" not in page.text and f'action="{URL}/whole"' not in page.text
     assert f'href="{path}?result={result}&amp;page=2"' in page.text
-    assert catalog == [("issue", "127"), ("issue", "128")]
+    # Local lookups may finish in either order. Receipts must retain the reviewed order.
+    assert sorted(catalog) == [("issue", "127"), ("issue", "128")]
     async with sec_db.begin() as db:
+        results = await db.scalars(
+            select(UtilityJobItem.after_state)
+            .where(UtilityJobItem.job_id == child.rsplit("/", 1)[1])
+            .order_by(UtilityJobItem.item_index)
+        )
+        assert [json.loads(row)["target"] for row in results] == [extras[-2].id, extras[-1].id]
         assert (await db.get(Issue, extras[-1].id)).page_count is None
         (await db.get(Issue, extras[-1].id)).page_count = 44
     receipt = await apply(client, child)
@@ -1882,7 +1889,7 @@ async def test_selected_issues_only_recheck_proposals_but_preview_again_keeps_or
     page = await client.get(path)
     assert "3 of 3 records processed" in page.text
     assert "Apply will recheck 2 of 3 records" in page.text
-    assert catalog == [("issue", "101"), ("issue", "126")]
+    assert sorted(catalog) == [("issue", "101"), ("issue", "126")]
     applied = await apply(client, path)
     await manager.dispatch_next()
     result = await client.get(applied)
@@ -2083,14 +2090,15 @@ async def test_owned_only_job_keeps_fixed_targets_and_skips_lost_ownership(
     assert "2 of 2 records processed" in response.text
     assert 'name="owned_only" value="true"' in response.text
     assert "Owned issues only" in response.text
-    assert catalog == [("issue", "101"), ("issue", "107")]
+    assert sorted(catalog) == [("issue", "101"), ("issue", "107")]
+    catalog.clear()
     applied = await apply(client, path)
     async with sec_db.begin() as db:
         (await db.get(Issue, issues[0].id)).status = IssueStatus.WANTED
     await manager.dispatch_next()
     result = await client.get(applied)
     assert "Filled 3 missing values" in result.text and "no longer owned" in result.text
-    assert catalog == [("issue", "101"), ("issue", "107"), ("issue", "107")]
+    assert catalog == [("issue", "107")]
     async with sec_db() as db:
         assert (await db.get(Series, sid)).description is None
         changed = list(await db.scalars(select(Issue.id).where(Issue.description.is_not(None))))

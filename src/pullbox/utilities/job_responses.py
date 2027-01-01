@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 
+from pullbox.models.operation_progress import OperationProgress, OperationProgressType
+from pullbox.services.operation_progress import work_elapsed_ms
 from pullbox.services.scheduled_activity import active_sweeps
 from pullbox.utilities.job_outcomes import history_status_key, job_controls
 from pullbox.utilities.job_queue_state import TERMINAL_STATES
@@ -88,12 +91,25 @@ async def queue_stats(
 
 async def active_queue(session: AsyncSession) -> ActiveQueueResponse:
     """Filter before ordering: a long wait may span hundreds of finished jobs."""
-    jobs = await session.scalars(
-        select(UtilityJob)
+    op_model = OperationProgress
+    jobs = await session.execute(
+        select(UtilityJob, op_model)
+        .outerjoin(
+            op_model,
+            (op_model.operation_type == OperationProgressType.UTILITY)
+            & (op_model.operation_key == UtilityJob.id),
+        )
         .where(UtilityJob.state.not_in(TERMINAL_STATES))
         .order_by(UtilityJob.queue_position.asc().nullslast(), UtilityJob.created_at, UtilityJob.id)
     )
-    active = [job_to_response(j) for j in jobs]
+    active = []
+    now = datetime.now(UTC)
+    for job, progress in jobs:
+        row = job_to_response(job)
+        if progress is not None and (elapsed := work_elapsed_ms(progress, now)) is not None:
+            row.elapsed_seconds = elapsed / 1000
+            row.eta_seconds = progress.eta_seconds if job.state == JobState.RUNNING else None
+        active.append(row)
     scheduled = await active_sweeps(session)
     for op in scheduled:
         resume = op.detail_snapshot.get("resume_at")

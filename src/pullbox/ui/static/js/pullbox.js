@@ -9788,6 +9788,14 @@ function shareSidebarCounts() {
   };
 }
 
+function utilityDuration(seconds) {
+  var total = Math.max(0, Math.round(seconds));
+  var minutes = Math.floor(total / 60);
+  if (minutes <= 0) return total + "s";
+  if (minutes < 60) return minutes + "m " + (total % 60) + "s";
+  return Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+}
+
 function utilitiesQueue(config) {
   var cfg = config || {};
 
@@ -9869,20 +9877,14 @@ function utilitiesQueue(config) {
 
     elapsedLabel: function (job) {
       if (!job) return "waiting";
+      if (job.elapsed_seconds != null) return utilityDuration(job.elapsed_seconds);
       var startValue = job.started_at || job.created_at;
       var endValue = job.completed_at || new Date().toISOString();
       if (job.state === "QUEUED" || !startValue) return "waiting";
       var start = Date.parse(startValue);
       var end = Date.parse(endValue);
       if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return "—";
-      var totalSeconds = Math.max(1, Math.round((end - start) / 1000));
-      var minutes = Math.floor(totalSeconds / 60);
-      var seconds = totalSeconds % 60;
-      if (minutes <= 0) return seconds + "s";
-      if (minutes < 60) return minutes + "m " + seconds + "s";
-      var hours = Math.floor(minutes / 60);
-      minutes = minutes % 60;
-      return hours + "h " + minutes + "m";
+      return utilityDuration(Math.max(1, (end - start) / 1000));
     },
 
     isRollbackPending: function (jobId) {
@@ -9891,6 +9893,9 @@ function utilitiesQueue(config) {
     },
 
     _formatEta: function (job) {
+      if (job.elapsed_seconds != null) {
+        return job.eta_seconds ? " · ~" + utilityDuration(job.eta_seconds) + " remaining" : "";
+      }
       var done = this.processedItems(job);
       var remaining = (job.total_items || 0) - done;
       if (done === 0 || remaining <= 0 || !job.started_at) return "";
@@ -9898,14 +9903,7 @@ function utilitiesQueue(config) {
       var elapsed = (Date.now() - started) / 1000;
       if (elapsed < 2) return "";
       var secsPerItem = elapsed / done;
-      var etaSecs = Math.round(secsPerItem * remaining);
-      if (etaSecs < 60) return " · ~" + etaSecs + "s remaining";
-      var mins = Math.floor(etaSecs / 60);
-      var secs = etaSecs % 60;
-      if (mins < 60) return " · ~" + mins + "m " + secs + "s remaining";
-      var hrs = Math.floor(mins / 60);
-      mins = mins % 60;
-      return " · ~" + hrs + "h " + mins + "m remaining";
+      return " · ~" + utilityDuration(secsPerItem * remaining) + " remaining";
     },
 
     seriesJobUrl: function (job) {
@@ -14498,6 +14496,8 @@ function appShell() {
           parts.push(Math.round(rate) + (operation.rate_unit ? " " + operation.rate_unit : ""));
         }
       }
+      var elapsed = operation.detail_snapshot && operation.detail_snapshot.elapsed_ms;
+      if (elapsed != null) parts.push(utilityDuration(elapsed / 1000) + " elapsed");
       var eta = this.activityEtaLabel(operation.eta_seconds);
       if (eta) {
         parts.push(eta);

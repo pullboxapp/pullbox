@@ -11,7 +11,7 @@ from pullbox.utilities.base_executor import ItemResult
 from pullbox.utilities.models import ItemState, UtilityJobItem
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Iterator
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,19 +43,25 @@ def build_generated_job_items(
     item_id_factory: Callable[[], str] | None = None,
 ) -> list[UtilityJobItem]:
     """Build pending DB item rows from executor-generated payloads."""
+    return [UtilityJobItem(**row) for row in generated_rows(job_id, items_data, item_id_factory)]
+
+
+def generated_rows(
+    job_id: str,
+    items_data: Iterable[dict[str, Any]],
+    item_id_factory: Callable[[], str] | None = None,
+) -> Iterator[dict[str, Any]]:
     make_item_id = item_id_factory or (lambda: os.urandom(16).hex())
-    return [
-        UtilityJobItem(
-            id=make_item_id(),
-            job_id=job_id,
-            item_index=idx,
-            state=ItemState.PENDING,
-            file_path=item_data.get("file_path"),
-            operation=item_data.get("operation", "unknown"),
-            before_state=json.dumps(item_data),
-        )
-        for idx, item_data in enumerate(items_data)
-    ]
+    for idx, item_data in enumerate(items_data):
+        yield {
+            "id": make_item_id(),
+            "job_id": job_id,
+            "item_index": idx,
+            "state": ItemState.PENDING,
+            "file_path": item_data.get("file_path"),
+            "operation": item_data.get("operation", "unknown"),
+            "before_state": json.dumps(item_data),
+        }
 
 
 def build_batch_payloads(batch_items: Iterable[UtilityJobItem]) -> BatchPayloads:

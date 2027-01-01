@@ -1,5 +1,6 @@
 """Follow a real notification into History on an isolated browser server."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -7,12 +8,78 @@ from playwright.sync_api import expect
 from sqlalchemy import delete, select
 
 from pullbox.database import get_session_factory
-from pullbox.services.utility_operation_progress import project_utility_operation_progress
+from pullbox.models.operation_progress import OperationProgress
+from pullbox.services.operation_progress import publish_operation_progress
+from pullbox.services.utility_operation_progress import (
+    build_utility_operation_update,
+    project_utility_operation_progress,
+)
 from pullbox.utilities.models import JobState, JobType, UtilityJob, UtilityJobItem
 
 pytestmark = pytest.mark.e2e
 
 _REVIEW = "a" * 32
+
+
+@pytest.fixture
+def resumed_preview(seeded_server):
+    key = "d" * 32
+
+    async def seed():
+        now = datetime.now(UTC)
+        async with get_session_factory().begin() as db:
+            job = UtilityJob(
+                id=key,
+                job_type=JobType.METADATA_ENRICHMENT,
+                display_name="Resumed preview",
+                total_items=12,
+                started_at=(now - timedelta(hours=1)).isoformat(),
+            )
+            db.add(job)
+            for state, ago, done in (
+                (JobState.RUNNING, 3600, 0),
+                (JobState.PAUSED, 3594, 2),
+                (JobState.QUEUED, 7, 2),
+                (JobState.RUNNING, 6, 2),
+                (JobState.RUNNING, 0, 4),
+            ):
+                job.state, job.completed_items = state, done
+                if ago == 6:
+                    job.started_at = (now - timedelta(seconds=ago)).isoformat()
+                await db.flush()
+                await publish_operation_progress(
+                    db,
+                    replace(
+                        build_utility_operation_update(job), event_at=now - timedelta(seconds=ago)
+                    ),
+                )
+
+    async def clear():
+        async with get_session_factory().begin() as db:
+            await db.execute(
+                delete(OperationProgress).where(OperationProgress.operation_key == key)
+            )
+            await db.execute(delete(UtilityJob).where(UtilityJob.id == key))
+
+    seeded_server.run_on_server(seed())
+    try:
+        yield
+    finally:
+        seeded_server.run_on_server(clear())
+
+
+def test_resumed_preview_uses_active_time_in_queue_and_activity(
+    authed_page, seeded_server, resumed_preview
+):
+    page = authed_page
+    page.goto(f"{seeded_server}/utilities?tab=queue")
+    row = page.get_by_test_id("utilities-queue-active-job").filter(has_text="Resumed preview")
+    expect(row).to_contain_text("4 / 12 processed")
+    expect(row).to_contain_text("~24s remaining")
+    page.get_by_test_id("header-activity").locator(":scope > button").click()
+    entry = page.get_by_test_id("header-activity-operation").filter(has_text="Resumed preview")
+    expect(entry).to_contain_text("12s elapsed")
+    expect(entry).to_contain_text("24 sec remaining")
 
 
 async def _scheduled_sweep(*, finished=False):
@@ -39,7 +106,6 @@ async def _scheduled_sweep(*, finished=False):
 @pytest.fixture
 def seeded_sweep(seeded_server):
     from pullbox.models.config import SystemConfig
-    from pullbox.models.operation_progress import OperationProgress
 
     async def clear_sweep():
         async with get_session_factory().begin() as db:

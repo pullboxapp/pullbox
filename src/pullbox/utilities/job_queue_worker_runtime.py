@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from inspect import Parameter, signature
 from typing import TYPE_CHECKING, Any
 
-from pullbox.utilities.base_executor import ExecutionMode
+from pullbox.utilities.base_executor import ExecutionMode, ItemResult, ProcessedItem
 from pullbox.utilities.models import JobType
 
 if TYPE_CHECKING:
@@ -34,9 +35,11 @@ def build_worker_runtime(
 ) -> WorkerRuntime:
     """Build the worker pool and batch size for one utility dispatch run."""
     execution_mode = executor.get_execution_mode(config, job_context)
-    batch_size = (
-        1 if execution_mode in {ExecutionMode.SERIAL, ExecutionMode.ASYNC} else worker_count
-    )
+    batch_size = worker_count
+    if execution_mode == ExecutionMode.SERIAL:
+        batch_size = 1
+    elif execution_mode == ExecutionMode.ASYNC:
+        batch_size = min(2, worker_count) if executor.independent_reads(config) else 1
     factory_signature = signature(worker_pool_factory)
     accepts_execution_mode = "execution_mode" in factory_signature.parameters or any(
         param.kind == Parameter.VAR_KEYWORD for param in factory_signature.parameters.values()
@@ -80,10 +83,39 @@ async def _iter_async_processed_items(
     config: dict[str, Any],
     job_context: dict[str, Any] | None,
 ) -> Any:
+    if len(payloads) > 1 and executor.independent_reads(config):
+        # Drain the readers before committing, so no read session holds up a writer.
+        # Keep result order stable for receipts, signatures and deterministic resume.
+        async with asyncio.TaskGroup() as group:
+            reads = [
+                group.create_task(_preview_read(executor, payload, config, job_context))
+                for payload in payloads
+            ]
+        for index, task in enumerate(reads, 1):
+            processed = task.result()
+            processed.worker_id = index
+            yield processed
+        return
     for payload in payloads:
         processed = await executor.process_item_async(payload, config, job_context)
         processed.worker_id = 1
         yield processed
+
+
+async def _preview_read(
+    executor: JobExecutor,
+    payload: dict[str, Any],
+    config: dict[str, Any],
+    context: dict[str, Any] | None,
+) -> ProcessedItem:
+    try:
+        return await executor.process_item_async(payload, config, context)
+    except Exception as exc:
+        return ProcessedItem(
+            payload["id"],
+            ItemResult.FAILED,
+            error_message=f"Preview failed ({type(exc).__name__}). Check the record and retry.",
+        )
 
 
 def build_processed_item_stream(

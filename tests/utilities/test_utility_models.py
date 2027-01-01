@@ -430,7 +430,8 @@ class TestEnums:
         assert JobType.FILE_METADATA == "file_metadata"
         assert JobType.STORY_ARC_CLEANUP == "story_arc_cleanup"
         assert JobType.METADATA_ENRICHMENT == "metadata_enrichment"
-        assert len(JobType) == 12
+        assert JobType.SERIES_METADATA_SYNC == "series_metadata_sync"
+        assert len(JobType) == 13
 
     def test_job_state_values(self) -> None:
         assert JobState.QUEUED == "QUEUED"

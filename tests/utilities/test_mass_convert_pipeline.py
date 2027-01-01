@@ -9,14 +9,18 @@ Run:
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import stat
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import UTC, date, datetime
 from pathlib import Path
+from uuid import UUID
 
 import py7zr
 import pytest
+from sqlalchemy import event, select
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.models.issue import Issue
@@ -33,6 +37,7 @@ from pullbox.utilities.base_executor import ItemResult
 from pullbox.utilities.executors.mass_convert_pipeline import MassConvertPipelineExecutor
 from pullbox.utilities.preview_builders import build_mass_convert_preview
 from pullbox.utilities.schemas import MassConvertPreviewRequest
+from tests.integration.metadata_identity.conftest import identity_probe_db  # noqa: F401
 
 # ── Helpers ────────────────────────────────────────────────────
 
@@ -236,10 +241,66 @@ def test_verification_cannot_be_omitted(tmp_path, monkeypatch):
 # ── Config Validation ──────────────────────────────────────────
 
 
+@pytest.fixture
+def session_factory(identity_probe_db):  # noqa: F811
+    # The converter and its control poll must not share an in-memory SQLite connection.
+    return identity_probe_db[1]
+
+
 async def _paired_item(factory, tmp_path, scope="manual", fmt=FileFormat.CB7):
     from tests.integration.metadata_identity.test_mass_paired_conversion import prepare_mass
 
     return await prepare_mass(factory, tmp_path, fmt, scope)
+
+
+async def test_control_poll_cannot_roll_back_pending_registration(
+    session_factory, tmp_path, monkeypatch
+):
+    from pullbox.models.library_conversion import LibraryConversion
+    from pullbox.services import library_conversion_recovery as recovery
+    from pullbox.utilities.executors import mass_paired_conversion as mass
+
+    executor, config, context, item, source, file_id, *_ = await _paired_item(
+        session_factory, tmp_path, "library"
+    )
+    original = source.read_bytes()
+    pending = asyncio.Event()
+    poll_closed = asyncio.Event()
+    record_edit = recovery.record_post_import_edit
+    check_imports = mass.ensure_no_active_import_file_mutation
+
+    async def hold_registration(session, *args, **kwargs):
+        await record_edit(session, *args, **kwargs)
+        await session.flush()
+        pending.set()
+        await asyncio.wait_for(poll_closed.wait(), timeout=5)
+
+    async def observe_poll(session):
+        await check_imports(session)
+        if pending.is_set() and not poll_closed.is_set():
+            # A finished SELECT is not enough: closing the poll rolls back its transaction.
+            event.listen(
+                session.sync_session,
+                "after_transaction_end",
+                lambda *_: poll_closed.set(),
+                once=True,
+            )
+
+    monkeypatch.setattr(recovery, "record_post_import_edit", hold_registration)
+    monkeypatch.setattr(mass, "ensure_no_active_import_file_mutation", observe_poll)
+    result = await executor.process_item_async(item, config, context)
+    assert poll_closed.is_set()
+    assert result.result is ItemResult.COMPLETED, result.error_message or result.warning_message
+    output = source.with_suffix(".cbz")
+    assert Path(result.after_state["original_path"]).read_bytes() == original
+    async with session_factory() as db:
+        file = await db.get(LibraryFile, file_id)
+        assert file.file_path == str(output)
+        assert file.file_hash == hashlib.sha256(output.read_bytes()).hexdigest()
+        journal = await db.scalar(
+            select(LibraryConversion).where(LibraryConversion.operation_id == str(UUID(item["id"])))
+        )
+        assert journal.state == "complete" and not journal.active
 
 
 @pytest.mark.parametrize("source_mode", [0o640, 0o600])

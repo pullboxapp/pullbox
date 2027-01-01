@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -68,6 +68,38 @@ class OperationProgressUpdate:
     detail_snapshot: dict[str, object] = field(default_factory=dict)
     started_at: datetime | None = None
     event_at: datetime | None = None
+    work_clock: Literal["track", "recover"] | None = None
+
+
+def work_elapsed_ms(op: OperationProgress, now: datetime | None = None) -> int | None:
+    """Read checkpointed active time; only a live running interval advances the clock."""
+    elapsed = op.detail_snapshot.get("elapsed_ms")
+    if type(elapsed) is not int or elapsed < 0:
+        return None
+    if now is not None and op.state == OperationProgressState.RUNNING:
+        elapsed += max(0, round((now - op.last_event_at).total_seconds() * 1000))
+    return elapsed
+
+
+def _with_work_clock(
+    update: OperationProgressUpdate, previous: OperationProgress | None, now: datetime
+) -> OperationProgressUpdate:
+    # After an interruption, the last checkpoint is the last known active instant.
+    until = None if update.work_clock == "recover" else now
+    elapsed = (work_elapsed_ms(previous, until) or 0) if previous else 0
+    done, total = update.overall.current or 0, update.overall.total or 0
+    eta = None
+    if (
+        update.state == OperationProgressState.RUNNING
+        and update.phase == "running"
+        and elapsed >= 2000
+        and 0 < done < total
+    ):
+        estimate = round(elapsed * (total - done) / (1000 * done))
+        eta = min(2**31 - 1, max(1, estimate))
+    return replace(
+        update, detail_snapshot={**update.detail_snapshot, "elapsed_ms": elapsed}, eta_seconds=eta
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +205,8 @@ async def publish_operation_progress(
     previous_state = existing.state if not created else None
     previous_phase = existing.phase if not created else None
     previous_message = existing.message if not created else None
+    if update.work_clock:
+        update = _with_work_clock(update, None if created else existing, now)
     previous_detail_snapshot = existing.detail_snapshot if not created else None
     previous_acknowledged_at = existing.acknowledged_at if not created else None
     overall = _normalize_measure(update.overall)
