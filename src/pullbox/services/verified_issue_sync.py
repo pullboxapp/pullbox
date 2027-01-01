@@ -281,10 +281,15 @@ async def verified_repairs(
         return frozenset()
 
 
-async def save_verified_rating(
-    session: AsyncSession, target: ArchiveMetadataTarget, issue: MetadataSnapshot
+async def save_verified_fields(
+    session: AsyncSession,
+    target: ArchiveMetadataTarget,
+    issue: MetadataSnapshot,
+    incoming: frozenset[str],
+    digest: str | None,
 ) -> None:
-    """Persist only the verified rating when there is no XML change to publish."""
+    """Persist only verified fields when the comic needs no XML changes."""
+    from pullbox.services.archive_metadata_publication import verified_source_digest
     from pullbox.services.import_file_edit_history import lock_import_file_history
     from pullbox.services.library_mutation_coordination import (
         lock_file_mutation_admission,
@@ -297,7 +302,13 @@ async def save_verified_rating(
     member = binding.metadata.issues[0]
     baseline = member.baseline
     rating = issue.values.content_rating
-    if not baseline or not rating:
+    if incoming:
+        if not incoming <= {"description", "credits", "prices"} or not digest:
+            raise ArchiveMetadataBindingError("approval_changed")
+        baseline = baseline or MetadataSnapshot(
+            entity_kind=issue.entity_kind, identities=member.identities, values=member.values
+        )
+    elif not baseline or not rating:
         raise ArchiveMetadataBindingError("approval_changed")
     await lock_file_mutation_admission(session)
     await ensure_no_active_import_file_mutation(session)
@@ -309,14 +320,32 @@ async def save_verified_rating(
     row = await session.get(Issue, member.local_id)
     if not row:
         raise ArchiveMetadataBindingError("approval_changed")
-    keys = {"content_rating", "age_rating"}
+    keys = incoming or frozenset({"content_rating", "age_rating"})
     origins = tuple(o for o in baseline.origins if o.field not in keys) + tuple(
         o for o in issue.origins if o.field in keys
     )
     values = baseline.values.model_copy(update={key: getattr(issue.values, key) for key in keys})
     updated = baseline.model_copy(update={"values": values, "origins": origins})
-    row.content_rating = rating.label
-    row.age_classification = rating.normalized
+    if incoming:
+        from pullbox.models import LibraryFile
+        from pullbox.services.metadata_credits import write_issue_credits
+        from pullbox.services.rescan_checksums import current_digest
+
+        file = await session.get(LibraryFile, binding.library_file_id)
+        if (
+            not file
+            or await current_digest(session, file) != digest
+            or await verified_source_digest(target) != digest
+        ):
+            raise ArchiveMetadataBindingError("approval_changed")
+        if "description" in keys:
+            row.description = values.description
+        if "credits" in keys:
+            await write_issue_credits(session, {member.local_id: values.credits})
+    else:
+        assert rating
+        row.content_rating = rating.label
+        row.age_classification = rating.normalized
     await save_metadata_baselines(
         session,
         [MetadataBaselineWrite(member.local_id, updated, member.baseline_revision)],

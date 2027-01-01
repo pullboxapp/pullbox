@@ -390,6 +390,19 @@ Existing creator billing is not replaced by this rule. A verified Comic Vine
 issue marker may follow existing Notes only if the original text stays intact.
 This does not import file values into the library or broaden a Series edit.
 
+In the other direction, a verified XML pair can fill a missing library
+Summary, creator list or MetronInfo cover price. Both files must identify
+the issue, the embedded parent must match a verified series link, and the
+registered checksum must match. If both files supply a value, they must
+agree. Pullbox records the original source documents and respects protected
+blanks and existing decisions. When no XML changes are needed, it updates
+the library without rewriting the comic.
+
+For an existing creator list, an extra ComicInfo role needs independent
+confirmation for that exact name, role and issue. A cover or supplemental
+credit does not prove an interior role. A full Series refresh uses the same
+review as an Issue refresh. Unconfirmed changes need review in Edit metadata.
+
 When creating MetronInfo.xml for an exactly identified issue, Pullbox can
 normalize spaces around commas in a plain ComicInfo **Characters** or
 **Teams** list. Both documents must retain every distinct name in order.

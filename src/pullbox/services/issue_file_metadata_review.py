@@ -176,6 +176,19 @@ def identified_paired_summary(
     )
 
 
+def has_unconfirmed_billing(
+    metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
+) -> bool:
+    """Route extra ComicInfo roles to the issue registry check, not a series-only write."""
+    saved, embedded = issue.values.credits, archive.comicinfo.issue.credits
+    return bool(
+        saved
+        and embedded
+        and identified_comicinfo(metadata, archive, issue)
+        and _billing(embedded) - _billing(comicinfo_credits(saved, existing=embedded))
+    )
+
+
 def comicinfo_credit_additions(
     metadata: SeriesRefreshState, archive: ArchiveMetadataReconciliation, issue: MetadataSnapshot
 ) -> list[str]:

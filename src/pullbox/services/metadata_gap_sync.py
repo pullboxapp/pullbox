@@ -1,4 +1,4 @@
-"""Proof for one-way fills from accepted library values into an existing XML pair."""
+"""Prove each direction of a gap against the original XML pair and the saved issue."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from pullbox.core.archive_metadata_fields import COMICINFO_ROLES, comicinfo_cred
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.services.archive_metadata_preservation import preserved_roots
 from pullbox.services.archive_series_metadata import verified_count_pair
+from pullbox.services.issue_file_metadata_review import identified_comicinfo
 from pullbox.services.managed_appearance_sync import provider_managed
 
 if TYPE_CHECKING:
@@ -15,7 +16,10 @@ if TYPE_CHECKING:
     from pullbox.schemas.metadata_credits import MetadataCredit
     from pullbox.schemas.metadata_snapshot import MetadataSnapshot
     from pullbox.services.archive_metadata_reconciliation import ArchiveMetadataReconciliation
-    from pullbox.services.metadata_series_refresh_state import SeriesRefreshState
+    from pullbox.services.metadata_series_refresh_state import (
+        RefreshEntityState,
+        SeriesRefreshState,
+    )
 
 _SCALAR_PATHS = {
     "title": ("ComicInfo/Title[1]",),
@@ -23,6 +27,39 @@ _SCALAR_PATHS = {
     "store_date": ("MetronInfo/StoreDate[1]",),
     "volume": ("MetronInfo/Series[1]/Volume[1]",),
 }
+
+
+def unclaimed_field(member: RefreshEntityState, key: str) -> bool:
+    """A cleared, locked or previously sourced blank isn't an invitation to import."""
+    previous = member.baseline
+    return (
+        getattr(member.values, key) is None
+        and key not in member.overrides
+        and (
+            previous is None
+            or (
+                getattr(previous.values, key) is None
+                and not any(o.field == key for o in previous.origins)
+            )
+        )
+    )
+
+
+def has_embedded_gap(member: RefreshEntityState, existing: set[str]) -> bool:
+    return (
+        ("MetronInfo/Prices[1]/Price[1]" in existing and unclaimed_field(member, "prices"))
+        or (
+            not existing.isdisjoint(_SCALAR_PATHS["description"])
+            and unclaimed_field(member, "description")
+        )
+        or (
+            unclaimed_field(member, "credits")
+            and (
+                any(f"ComicInfo/{tag}[1]" in existing for tag in COMICINFO_ROLES)
+                or any(path.startswith("MetronInfo/Credits[") for path in existing)
+            )
+        )
+    )
 
 
 def has_library_gap(state: SeriesRefreshState, existing: set[str]) -> bool:
@@ -69,6 +106,67 @@ def identified_gap_pair(state: SeriesRefreshState, archive: ArchiveMetadataRecon
     )
 
 
+def embedded_gap_keys(
+    state: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+    issue: MetadataSnapshot,
+    file_credits: tuple[MetadataCredit, ...],
+) -> frozenset[str]:
+    """Only original, agreeing documents can fill a genuinely empty issue field."""
+    member = state.issues[0]
+    if (
+        issue.values == member.values
+        or not verified_count_pair(state.series.identities, member.identities, archive)
+        or not identified_comicinfo(state, archive, issue)
+    ):
+        return frozenset()
+    keys = set()
+    for key in ("prices", "description", "credits"):
+        value = getattr(issue.values, key)
+        if not value or value == getattr(member.values, key):
+            continue
+        if key == "credits" and file_credits:
+            from pullbox.schemas.metadata_credits import parse_credits
+
+            # verified_file_credits already checked the issue's independent registry,
+            # including scope, exact role, competing profiles and the complete merge.
+            if value != parse_credits((*(member.values.credits or ()), *file_credits)):
+                return frozenset()
+            keys.add(key)
+            continue
+        if not unclaimed_field(member, key):
+            return frozenset()
+        sources = {
+            name: getattr(doc.issue, key)
+            for name, doc in (
+                ("ComicInfo.xml", archive.comicinfo),
+                ("MetronInfo.xml", archive.metroninfo),
+            )
+            if getattr(doc.issue, key) is not None
+        }
+        origin = next((o for o in issue.origins if o.field == key), None)
+        if (
+            not sources
+            or any(saved != value for saved in sources.values())
+            or not origin
+            or origin.user_override
+            or origin.embedded_documents != tuple(sources)
+            or (key == "prices" and tuple(sources) != ("MetronInfo.xml",))
+        ):
+            return frozenset()
+        keys.add(key)
+    if "credits" in keys:
+        credits = issue.values.credits or ()
+        if (
+            archive.files.legacy_artist_projection
+            or any(not c.role or "," in c.name for c in credits)
+            or len({c.name.casefold() for c in credits}) != len(credits)
+        ):
+            return frozenset()
+    expected = member.values.model_copy(update={key: getattr(issue.values, key) for key in keys})
+    return frozenset(keys) if expected == issue.values else frozenset()
+
+
 def _credit_fields(credits: tuple[MetadataCredit, ...]) -> dict[str, str]:
     expected = {}
     visible = comicinfo_credits(credits)
@@ -92,10 +190,11 @@ def library_gap_fields(
     issue: MetadataSnapshot,
     changes: list[FileMetadataChange],
     outputs: dict[str, dict[str, str]],
+    incoming: frozenset[str],
 ) -> frozenset[str]:
     """Compare full projected values, never the first 500 characters in the preview."""
     parent, member = state.series, state.issues[0]
-    if issue.values != member.values or not identified_gap_pair(state, archive):
+    if not incoming and (issue.values != member.values or not identified_gap_pair(state, archive)):
         return frozenset()
     added = {c.field: outputs[c.document][c.field] for c in changes if c.before is None and c.after}
     fields: set[str] = set()
@@ -110,6 +209,69 @@ def library_gap_fields(
             fields.update(paths)
 
     ci, mi = preserved_roots(archive.files)
+    if incoming:
+        primary = archive.metroninfo.metron.primary_source if archive.metroninfo.metron else None
+        for ref in parent.identities:
+            if (
+                ref.namespace == primary
+                and added.get("MetronInfo/Series[1]/@id") == ref.external_id
+            ):
+                fields.add("MetronInfo/Series[1]/@id")
+        count = parent.values.issue_count
+        if (
+            count
+            and parent.baseline
+            and count == parent.baseline.values.issue_count == archive.comicinfo.series.issue_count
+            and "issue_count" not in parent.overrides
+            and any(
+                o.field == "issue_count"
+                and not o.user_override
+                and (
+                    o.derivation == "catalog"
+                    or provider_managed(parent.baseline, parent, "issue_count")
+                )
+                for o in parent.baseline.origins
+            )
+            and added.get("MetronInfo/Series[1]/IssueCount[1]") == str(count)
+        ):
+            fields.add("MetronInfo/Series[1]/IssueCount[1]")
+        if (
+            parent.baseline
+            and "sort_title" not in parent.overrides
+            and not any(
+                o.field == "sort_title" and o.user_override for o in parent.baseline.origins
+            )
+            and parent.values.sort_title
+            == parent.baseline.values.sort_title
+            == parent.values.title
+            == archive.metroninfo.series.title
+            == added.get("MetronInfo/Series[1]/SortName[1]")
+        ):
+            fields.add("MetronInfo/Series[1]/SortName[1]")
+        if (
+            member.values.title
+            and member.baseline
+            and "title" not in member.overrides
+            and unclaimed_field(member, "story_titles")
+            and mi.find("Stories") is None
+            and member.values.title
+            == member.baseline.values.title
+            == archive.comicinfo.issue.title
+            == added.get("MetronInfo/Stories[1]/Story[1]")
+        ):
+            fields.add("MetronInfo/Stories[1]/Story[1]")
+        if "description" in incoming and issue.values.description:
+            for path in _SCALAR_PATHS["description"]:
+                if added.get(path) == issue.values.description:
+                    fields.add(path)
+        if "credits" in incoming and issue.values.credits:
+            billing = _credit_fields(issue.values.credits)
+            # Do not rewrite or extend an existing billing line, even when IDs agree.
+            for path, value in billing.items():
+                if added.get(path) == value and (
+                    path.startswith("ComicInfo/") or mi.find("Credits") is None
+                ):
+                    fields.add(path)
     credits = member.values.credits
     if (
         credits
@@ -128,7 +290,7 @@ def library_gap_fields(
     notes = ci.findtext("Notes")
     marker = "ComicInfo/Notes[1]"
     if (
-        fields
+        (fields or incoming)
         and notes
         and member.comicvine_id
         and any(

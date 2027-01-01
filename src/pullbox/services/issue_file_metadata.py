@@ -516,6 +516,8 @@ class PreparedFileMetadata:
     equivalent_alias_changes: frozenset[str] = frozenset()
     verified_id_fields: frozenset[str] = frozenset()
     verified_gap_fields: frozenset[str] = frozenset()
+    check_embedded_gaps: bool = False
+    embedded_fills: frozenset[str] = frozenset()
     gap_digest: str | None = None
     verified_story_fields: frozenset[str] = frozenset()
     verified_spacing_fields: frozenset[str] = frozenset()
@@ -525,6 +527,19 @@ class PreparedFileMetadata:
     @property
     def recovered_rating(self) -> bool:
         return not RATING_REPAIRS.isdisjoint(self.comicinfo_corrections)
+
+    @property
+    def library_only(self) -> bool:
+        return self.rating_only or bool(
+            self.embedded_fills
+            and self.gap_digest
+            and not self.preview.changes
+            and self.preview.ready
+            and not self.preview.conflicts
+            and not self.preview.provider_ids
+            and not self.preview.rating_confirmation
+            and not self.preview.converts_to_cbz
+        )
 
     @property
     def rating_only(self) -> bool:
@@ -1151,7 +1166,7 @@ async def prepare_file_metadata(
             binding.metadata.issues[0].values.credits,
             prepared.issue.values.credits,
         )
-    if prepared.verified_gap_fields:
+    if prepared.verified_gap_fields or prepared.embedded_fills:
         from pullbox.services.rescan_checksums import current_digest
 
         file = await session.get(LibraryFile, file_id)
@@ -1159,8 +1174,15 @@ async def prepare_file_metadata(
         await session.commit()
         if digest and digest == await verified_source_digest(target):
             prepared = replace(prepared, gap_digest=digest)
+            if prepared.embedded_fills:
+                key = hashlib.sha256((prepared.preview.review_key + digest).encode()).hexdigest()
+                prepared = replace(
+                    prepared, preview=prepared.preview.model_copy(update={"review_key": key})
+                )
         else:
-            prepared = replace(prepared, verified_gap_fields=frozenset())
+            prepared = replace(
+                prepared, verified_gap_fields=frozenset(), embedded_fills=frozenset()
+            )
     await asyncio.to_thread(target.check_unchanged)
     return prepared
 
@@ -1822,14 +1844,19 @@ def _verified_list_spacing(
     issue: MetadataSnapshot,
     changes: list[FileMetadataChange],
     metron: dict[str, str],
+    *,
+    paired: bool = False,
 ) -> frozenset[str]:
-    """A missing Metron document may mirror a plain, unambiguous ComicInfo list."""
-    if archive.files.metroninfo.entry_count or not identified_comicinfo(state, archive, issue):
+    """Only mirror the same ordered names, never infer how a quoted name splits."""
+    if bool(archive.files.metroninfo.entry_count) != paired or not identified_comicinfo(
+        state, archive, issue
+    ):
         return frozenset()
     member = state.issues[0]
     verified = set()
-    for tag in ("Characters", "Teams"):
-        field = tag.lower()
+    original = _fields(archive.files.metroninfo.payload) if paired else {}
+    for tag in ("Characters", "Teams", "Genre") if paired else ("Characters", "Teams"):
+        field = "genres" if tag == "Genre" else tag.lower()
         path = f"ComicInfo/{tag}[1]"
         change = next((c for c in changes if c.field == path), None)
         if (
@@ -1854,10 +1881,13 @@ def _verified_list_spacing(
             or getattr(issue.values, field) not in (None, names)
         ):
             continue
-        prefix = f"MetronInfo/{tag}[1]/{tag[:-1]}["
-        if {k: v for k, v in metron.items() if k.startswith(prefix)} == {
-            f"{prefix}{i}]": name for i, name in enumerate(names, 1)
-        }:
+        group = field.title()
+        prefix = f"MetronInfo/{group}[1]/{group[:-1]}["
+        expected = {f"{prefix}{i}]": name for i, name in enumerate(names, 1)}
+        if all(
+            {k: v for k, v in doc.items() if k.startswith(prefix)} == expected
+            for doc in ((original, metron) if paired else (metron,))
+        ):
             verified.add(path)
     return frozenset(verified)
 
@@ -2354,6 +2384,12 @@ def _prepare(
             comicinfo_corrections=corrections,
             effective_editor=effective,
         )
+    from pullbox.services.metadata_gap_sync import (
+        embedded_gap_keys,
+        library_gap_fields,
+        unclaimed_field,
+    )
+
     changes, equivalent_alias_changes, outputs = _xml_changes(files, rendered)
     ci_values, mi_values = outputs["ComicInfo.xml"], outputs["MetronInfo.xml"]
     scalar_results = {}
@@ -2409,17 +2445,23 @@ def _prepare(
     ):
         verified_ids = frozenset(c.field for c in id_changes)
     gap_fields: frozenset[str] = frozenset()
+    incoming: frozenset[str] = frozenset()
     if (
         automatic_pair
         and not converts
         and not conflicts
-        and 0 < len(changes) < 200
+        and len(changes) < 200
         and files.comicinfo.payload
         and files.metroninfo.payload
     ):
-        from pullbox.services.metadata_gap_sync import library_gap_fields
-
-        gap_fields = library_gap_fields(binding.metadata, archive, series, issue, changes, outputs)
+        incoming = embedded_gap_keys(binding.metadata, archive, issue, file_credits)
+        gap_fields = library_gap_fields(
+            binding.metadata, archive, series, issue, changes, outputs, incoming
+        )
+        if incoming:
+            gap_fields |= _verified_list_spacing(
+                binding.metadata, archive, issue, changes, mi_values, paired=True
+            )
     replacing_protected_rating = (
         effective
         and "age_rating" in effective.edits
@@ -2538,6 +2580,17 @@ def _prepare(
         verified_reference_fields=verified_urls,
         verified_id_fields=verified_ids,
         verified_gap_fields=gap_fields,
+        check_embedded_gaps=bool(
+            editor
+            and not changes
+            and files.comicinfo.payload
+            and files.metroninfo.payload
+            and any(
+                unclaimed_field(saved_issue, key) and getattr(archive.issue, key)
+                for key in ("prices", "description", "credits")
+            )
+        ),
+        embedded_fills=incoming,
         verified_story_fields=verified_stories,
         verified_spacing_fields=(
             _verified_list_spacing(binding.metadata, archive, issue, changes, mi_values)
@@ -2673,12 +2726,18 @@ async def write_file_metadata(
         or (isinstance(editor, ManagedIssueReview) and editor.sync_file)
     )
     editor = prepared.effective_editor
-    if automatic_pair and prepared.rating_only:
-        from pullbox.services.verified_issue_sync import save_verified_rating
+    if automatic_pair and prepared.library_only:
+        from pullbox.services.verified_issue_sync import save_verified_fields
 
         await check_control()
         async with factory.begin() as session:
-            await save_verified_rating(session, prepared.target, prepared.issue)
+            await save_verified_fields(
+                session,
+                prepared.target,
+                prepared.issue,
+                prepared.embedded_fills,
+                prepared.gap_digest,
+            )
         return "unchanged"
     if prepared.preview.unchanged:
         if editor and editor.edits:

@@ -329,7 +329,7 @@ async def _project(
                 pair
                 and prepared.preview.ready
                 and prepared.preview.unchanged
-                and not prepared.rating_only
+                and not prepared.library_only
                 and not prepared.preview.changes
                 and not prepared.preview.conflicts
                 and not prepared.preview.rating_confirmation
@@ -366,7 +366,7 @@ async def _project(
                 ):
                     write_fields = write_fields - {"format"}
                     changes = [row for row in changes if row.field not in {ci, mi}]
-            if not changes and not prepared.rating_only:
+            if not changes and not prepared.library_only:
                 return ProcessedItem(
                     item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
                 )

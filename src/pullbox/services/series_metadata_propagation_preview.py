@@ -24,8 +24,16 @@ from pullbox.services.issue_file_metadata import (
     equivalent_format_change,
     verified_reference_fields,
 )
-from pullbox.services.issue_file_metadata_review import comicinfo_credit_additions
-from pullbox.services.metadata_gap_sync import has_library_gap, identified_gap_pair
+from pullbox.services.issue_file_metadata_review import (
+    comicinfo_credit_additions,
+    has_unconfirmed_billing,
+    identified_comicinfo,
+)
+from pullbox.services.metadata_gap_sync import (
+    has_embedded_gap,
+    has_library_gap,
+    identified_gap_pair,
+)
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
 from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS
 
@@ -143,7 +151,9 @@ def prepare_projection(
             # A valid pair can still have credits only in ComicInfo. Use the
             # normal issue review gates, never extend a series-only edit.
             archive = reconcile_archive_metadata(files, story_baseline=issue)
-            if comicinfo_credit_additions(bound, archive, issue):
+            if comicinfo_credit_additions(bound, archive, issue) or has_unconfirmed_billing(
+                bound, archive, issue
+            ):
                 raise ArchiveMetadataRenderError("propagation_pair_required")
         key = "ComicInfo/Format[1]" if name == "ComicInfo.xml" else "MetronInfo/Series[1]/Format[1]"
         formats[name] = old.get(key)
@@ -152,9 +162,12 @@ def prepare_projection(
             for key in sorted(old.keys() | new.keys())
             if old.get(key) != new.get(key)
         )
-    if fields >= REFRESH_FIELDS and has_library_gap(bound, existing):
+    incoming = has_embedded_gap(bound.issues[0], existing)
+    if fields >= REFRESH_FIELDS and (incoming or has_library_gap(bound, existing)):
         archive = reconcile_archive_metadata(files, story_baseline=issue)
-        if identified_gap_pair(bound, archive):
+        if identified_gap_pair(bound, archive) or (
+            incoming and identified_comicinfo(bound, archive, issue)
+        ):
             raise ArchiveMetadataRenderError("propagation_pair_required")
     evidence = stable_propagation_evidence(target)
     evidence += json.dumps(sorted(fields)).encode()

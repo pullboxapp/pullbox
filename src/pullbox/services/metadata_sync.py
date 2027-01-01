@@ -534,10 +534,15 @@ def pair_review(
         return SyncReview(
             "Review 200 or more XML changes in Edit metadata. The file was not changed."
         )
-    if not preview.ready or not (preview.changes or prepared.rating_only):
+    if not preview.ready or not (preview.changes or prepared.library_only):
         return SyncReview("Open Edit metadata to check the file. No write was approved.")
     bound = prepared.target.binding.metadata.issues[0]
     expected = bound.values
+    missing_document = any(c.field == "Document" for c in preview.changes)
+    if prepared.gap_digest and prepared.embedded_fills:
+        expected = expected.model_copy(
+            update={key: getattr(prepared.issue.values, key) for key in prepared.embedded_fills}
+        )
     if (
         prepared.target.binding.verified_collection
         and not expected.title
@@ -550,7 +555,11 @@ def pair_review(
         expected = expected.model_copy(update={"title": prepared.issue.values.title})
     if "issue.characters" in prepared.comicinfo_corrections:
         expected = expected.model_copy(update={"characters": prepared.issue.values.characters})
-    if prepared.file_credits and "issue.credits" in prepared.comicinfo_corrections:
+    if (
+        prepared.file_credits
+        and "issue.credits" in prepared.comicinfo_corrections
+        and missing_document
+    ):
         from pullbox.schemas.metadata_credits import parse_credits
 
         expected = expected.model_copy(
@@ -568,7 +577,6 @@ def pair_review(
         and "description" not in bound.overrides
     ):
         expected = expected.model_copy(update={"description": prepared.issue.values.description})
-    missing_document = any(c.field == "Document" for c in preview.changes)
     library = tuple(
         f"issue.{key}"
         for key in MetadataValues.model_fields
@@ -680,6 +688,8 @@ async def queue_issue_refresh(
         or before.preview.conflicts
         or before.preview.changes
         or before.rating_only
+        or before.file_credits
+        or before.check_embedded_gaps
     ):
         # The editor treats existing file-only data as a choice. Plain reconciliation
         # can preserve it when the other document and library fields are empty.
