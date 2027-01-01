@@ -135,6 +135,8 @@ async def plan_locg_add(
     user_id: int,
     *,
     watch_root_id: int | None = None,
+    root_id: int | None = None,
+    monitored: bool | None = None,
 ) -> LocgAddPlan:
     row = selection.series
     if selection.publication is not None:
@@ -163,9 +165,10 @@ async def plan_locg_add(
             "A series with this title and year is already in your library. "
             "Review it before adding another copy."
         )
-    roots = await available_add_series_roots(session, require_default=watch_root_id is None)
-    if watch_root_id is not None:
-        roots = [r for r in roots if r["id"] == watch_root_id]
+    target = watch_root_id if watch_root_id is not None else root_id
+    roots = await available_add_series_roots(session, require_default=target is None)
+    if target is not None:
+        roots = [r for r in roots if r["id"] == target]
     root = await session.get(LibraryRoot, roots[0]["id"]) if roots else None
     if root is None:
         raise CatalogPreviewError(
@@ -187,7 +190,8 @@ async def plan_locg_add(
             fields={"Imprint": (owner.imprint or "") if owner else ""},
         ),
     ).as_posix()
-    monitored = watch_root_id is not None or await load_search_on_add_default(session)
+    if monitored is None or watch_root_id is not None:
+        monitored = watch_root_id is not None or await load_search_on_add_default(session)
     token = hashlib.sha256(
         json.dumps([selection.revision, user_id, root.id, root.path, folder, monitored]).encode()
     ).hexdigest()
@@ -506,8 +510,13 @@ async def add_locg_series(
     before_adopt: Callable[[], Awaitable[None]] | None = None,
     watch: WatchedAdd | None = None,
     create_series_json: bool = False,
+    root_id: int | None = None,
+    monitored: bool | None = None,
+    create_folder: bool = True,
 ) -> LocgAddResult:
     """Own the transaction and only clean up empty directories created by this add."""
+    if not create_folder and (watch or create_series_json):
+        raise CatalogPreviewError("This add requires a series folder.")
     folder = None
     try:
         hit = selection.series
@@ -515,7 +524,9 @@ async def add_locg_series(
         # under a different parent is not the subject of that parent's profile.
         if reader and hit.slug and not selection.publication:
             async with session.begin():
-                preview = await plan_locg_add(session, selection, user_id)
+                preview = await plan_locg_add(
+                    session, selection, user_id, root_id=root_id, monitored=monitored
+                )
                 if not hmac.compare_digest(preview.token, token):
                     raise CatalogPreviewError(
                         "The catalog or destination changed. Retry the preview."
@@ -542,7 +553,12 @@ async def add_locg_series(
             if before_adopt is not None:
                 await before_adopt()
             plan = await plan_locg_add(
-                session, selection, user_id, watch_root_id=watch.root_id if watch else None
+                session,
+                selection,
+                user_id,
+                watch_root_id=watch.root_id if watch else None,
+                root_id=root_id,
+                monitored=monitored,
             )
             if not hmac.compare_digest(plan.token, token):
                 raise CatalogPreviewError("The catalog or destination changed. Retry the preview.")
@@ -555,9 +571,12 @@ async def add_locg_series(
             if watch:
                 await watch.claim(series_id)
             refreshed_at = series.metadata_last_refreshed
-            folder = await SeriesService._create_series_folder(
-                session, series, plan.root_id, None, source_identity=identity
-            )
+            if create_folder:
+                folder = await SeriesService._create_series_folder(
+                    session, series, plan.root_id, None, source_identity=identity
+                )
+            else:
+                series.preferred_library_root_id = plan.root_id
     except BaseException as exc:
         if folder is not None:
             rollback_series_folder_creation(folder)
@@ -579,7 +598,7 @@ async def add_locg_series(
             ) from exc
         raise
     sidecar = None
-    if create_series_json and watch is None:
+    if create_series_json and watch is None and folder is not None:
         from pullbox.services.series_sidecar import create_initial_sidecar
 
         edition = identity.entity_kind is MetadataEntityKind.ISSUE
@@ -601,5 +620,6 @@ async def add_locg_series(
             structlog.get_logger(__name__).warning(
                 "locg_thumbnail_cache_failed", series_id=series_id, kind=type(exc).__name__
             )
-    await get_event_bus().emit(SeriesAdded(series_id=series_id, comicvine_id=None))
+    if monitored is not False:
+        await get_event_bus().emit(SeriesAdded(series_id=series_id, comicvine_id=None))
     return LocgAddResult(series_id, sidecar)

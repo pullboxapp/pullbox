@@ -164,6 +164,63 @@ Use the corresponding structured rows, resource IDs or rating count when
 required by the field's schema. The editor verifies the source and value.
 Do not reuse the proof for a different field or record.
 
+## Add Series and Add Story Arc
+
+These operations are under `/api/v2/add`. All require `read` and
+`metadata:write`. Confirmation also requires `library:write`. Search for
+metadata is distinct from searching for downloads.
+
+1. GET `/options` for writable managed root IDs, available providers,
+   search-on-add policy and the configured arc placement method. No local
+   paths or provider credentials are needed.
+2. POST `/series/search` or `/story-arcs/search` with a `query` and optional
+   `sources` (for example, `["metron_api"]`). Inspect per-source outcomes.
+   Continue with the source's `next_offset` in `offsets` for a Series or
+   `next_page` in `pages` for an Arc. Keep the same query and page size.
+3. POST `/series/preview` or `/story-arcs/preview` with the selected
+   `source`, string `external_id` and integer `library_root_id`. Review the
+   returned title, chapter or issue IDs, destination and requested actions.
+4. POST `/series/confirm` or `/story-arcs/confirm` with `confirmation` from
+   the preview and `confirm_add: true`. A 201 returns the new local `id`.
+   The default is **unmonitored and logical only**. No download search,
+   series folder, series.json or arc placement is requested.
+
+For example, preview a Series with:
+
+```json
+{"source":"metron_api","external_id":"8","library_root_id":1}
+```
+
+Optional actions must be selected at preview time. Do not modify a
+confirmation token or post catalog metadata back to Pullbox.
+
+| Preview choice | Required approval or effect |
+| --- | --- |
+| Series: `create_folder: true` | Include `confirm_write: true`. Add `create_series_json: true` to the preview for an initial sidecar in that new folder. A `sidecar` result of `review` means the series exists but the file needs attention. |
+| Series: GCD catalog contains excluded entries | Review every `excluded` issue and include `confirm_exclusions: true` to omit just those entries. |
+| Arc: `ordered_issue_ids`, `skipped_issue_ids` | Preview again with the complete member order and/or skipped subset. Use provider ID strings. Skipped chapters stay in the reading order. |
+| Arc: `place_files: true` | Review `placement_destination`, `file_policy` and `synchronize`. Requires enabled file defaults and `confirm_write: true`. Initial placements run after commit. |
+| Either: `search: true` | Requires enabled search on add. Use `/confirm-and-search` instead of `/confirm`, with `confirm_search: true` and the additional `acquisition:write` scope. This enables monitoring and requests a download search. |
+
+Use `confirm_write` only when `requires_file_write` is true. File and search
+approvals are independent. The response reports requests, not completion of
+background work. No choice changes global settings.
+
+**LOCG** uses POST `/series/locg/search` with `query`. Use `selected` with
+the series ID for editions, `next_offset` as `offset` for more cached rows
+or `more_ticket` to request more provider results. Preview with `source:
+"locg"`, the same query, selected ID and root. For standalone editions
+send the result's `edition_parent_id` as well. HTTP 202 means no decision is
+available: honor `wait_seconds` and repeat the same preview. Pullbox advances
+the catalog cursor, never approving partial pages. Confirmation uses the
+reviewed LOCG selection without an issue-detail lookup.
+
+Confirmations last 15 minutes and belong to the same key, user and kind of
+addition. Other providers' catalogs are rechecked on confirmation. If the
+catalog, destination or policy changed, preview again. An existing identity
+is not a refresh or a request to complete a partial series. After an
+interrupted response check the library before requesting another addition.
+
 ## Provider links
 
 Use a Pullbox record ID, not a provider ID. The base paths are

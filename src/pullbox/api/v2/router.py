@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from pullbox.api.deps import DbSession, InteractiveOperatorUser
 from pullbox.api.key_management import issue_key
 from pullbox.api.v2.access import Require
+from pullbox.api.v2.additions import router as additions_router
 from pullbox.api.v2.catalog import router as catalog_router
 from pullbox.api.v2.catalog_edits import router as edits_router
 from pullbox.api.v2.contracts import ERRORS, PREFIX
@@ -91,4 +92,5 @@ v2_router.include_router(editor_router)
 v2_router.include_router(workflows_router)
 v2_router.include_router(discovery_router)
 v2_router.include_router(links_router)
+v2_router.include_router(additions_router)
 INTEGRATIONS = integration_contract(v2_router)
