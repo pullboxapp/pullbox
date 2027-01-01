@@ -2254,6 +2254,9 @@ def refresh_issue(authenticated_client, queue, monkeypatch):
         "backfilled",
         "altered_import",
         "no_crosswalk",
+        "catalog_missing",
+        "catalog_unavailable",
+        "catalog_lost_after_preview",
         "local_pair",
         "local_pair_store_origin",
         "local_pair_distinct",
@@ -2379,6 +2382,16 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
 
     async def local(self, external_id):
         assert external_id == "12345"
+        if case in {"catalog_missing", "catalog_unavailable"} or (
+            case == "catalog_lost_after_preview" and not available
+        ):
+            from pullbox.services.metadata_discovery import MetadataSourceError
+
+            raise MetadataSourceError(
+                SourceStatus.UNAVAILABLE
+                if case == "catalog_unavailable"
+                else SourceStatus.UNCONFIGURED
+            )
         if local_pair and not available:
             return MetadataFetch(status=SourceStatus.UNAVAILABLE)
         return MetadataFetch(status=SourceStatus.OK, data=cv)
@@ -2461,7 +2474,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
                     )
                 )
             f = await s.get(LibraryFile, plan.target.binding.library_file_id)
-            if shared:
+            if shared or case == "catalog_missing":
                 import hashlib
 
                 f.file_hash = (
@@ -2510,6 +2523,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
             "comicvine",
             "metron",
             "changed_after_preview",
+            "catalog_lost_after_preview",
             "backfilled",
             "local_pair",
             "local_pair_store_origin",
@@ -2518,6 +2532,10 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
         }
         async with sec_db() as s:
             opened = await inspect_issue_sync(s, iid)
+            if case in {"catalog_missing", "catalog_unavailable"}:
+                conflict = next(c for c in opened.preview.conflicts if c.key == "issue.cover_date")
+                assert "Comic Vine Local" in conflict.note
+                assert not conflict.selected and not conflict.recommended_source
             if case == "local_pair_month_only":
                 row = next(c for c in opened.preview.conflicts if c.key == "issue.cover_date")
                 assert not row.selected and not row.fill_source
@@ -2554,6 +2572,16 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
                 set() if safe else {"issue.cover_date"}
             )
         assert path.read_bytes() == before
+        if case == "catalog_missing":
+            from tests.integration.metadata_identity.test_library_sync import preview
+            from tests.integration.metadata_identity.test_metadata_conflicts import analyze
+
+            _, _, comparison = await analyze(sec_db)
+            assert comparison["review"]
+            assert "issue.cover_date" in {f["key"] for f in comparison["fields"]}
+            _, _, rows = await preview(sec_db)
+            assert set(rows) == {-sid, iid}
+            assert rows[iid]["review"] and not rows[iid]["ready"]
         if case == "backfilled":
             # Resolving a date does not authorize an additional edit to the Notes marker.
             assert opened.preview.ready
@@ -2572,7 +2600,7 @@ async def test_cover_date_requires_verified_priority_and_same_store_date(
             assert path.read_bytes() == before
             return
         assert await refresh_issue(iid) == "queued"
-        if case in {"changed_after_preview", "local_pair_stale"}:
+        if case in {"changed_after_preview", "local_pair_stale", "catalog_lost_after_preview"}:
             available = False
         await queue.dispatch_next()
         if not available:

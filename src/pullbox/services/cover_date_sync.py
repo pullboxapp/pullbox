@@ -299,9 +299,18 @@ async def verified_cover_date(
                 return False
             continue
         if source == MetadataSource.COMICVINE_LOCAL:
-            result = await ComicVineLocalSource(
-                get_catalog_reader(), issue_slot_wait=_CATALOG_SLOT_WAIT
-            ).issue(links[ns])
+            try:
+                result = await ComicVineLocalSource(
+                    get_catalog_reader(), issue_slot_wait=_CATALOG_SLOT_WAIT
+                ).issue(links[ns])
+            except MetadataSourceError:
+                # Keep the conflict for review; a lower-priority source cannot replace this proof.
+                if review is not None:
+                    review.note = (
+                        f"{review.note} Comic Vine Local could not verify the Cover date. "
+                        "Check the local catalog in Metadata settings or review the dates."
+                    ).strip()
+                return False
             detail = result.data if result.status == SourceStatus.OK else None
         else:
             last = retained.get(source)

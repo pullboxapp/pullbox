@@ -23,7 +23,7 @@
   {% set _items = [
     {"label": "sys", "value": _running|string ~ " running"},
     {"label": "queue", "value": _queued|string ~ " queued"},
-    {"label": "tools", "value": utilities_tool_count|default(6)|string ~ " available"},
+    {"label": "tools", "value": utilities_tool_count|string ~ " available"},
     {"label": "", "value": _queue_state},
   ] %}
 {% endif %}

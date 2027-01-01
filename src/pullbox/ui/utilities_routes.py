@@ -68,7 +68,7 @@ from pullbox.utilities.saved_previews import saved_analysis
 page_router = APIRouter()
 htmx_router = APIRouter()
 
-_UTILITY_TOOL_COUNT = 11
+_UTILITY_TOOL_COUNT = 12
 _UTILITY_HISTORY_PER_PAGE = 25
 _UTILITY_HISTORY_SORT_OPTIONS = {"job", "status", "items", "completed_at"}
 _UTILITY_HISTORY_STATUS_OPTIONS = {"completed", "partial", "failed", "cancelled", "rolled_back"}

@@ -12,6 +12,16 @@ pytest_plugins = ["conftest_security"]
 URL = "/utilities/synchronize-metadata"
 
 
+async def test_utilities_count_includes_sync_on_tab_return(authenticated_client):
+    response = await authenticated_client.get(
+        "/htmx/utilities/utilities", headers={"HX-Request": "true"}
+    )
+    assert response.status_code == 200
+    assert f'href="{URL}"' in response.text
+    cards = response.text.count('data-testid="utilities-overview-card-')
+    assert f"{cards} available" in response.text
+
+
 async def test_sync_uses_a_separate_preview_and_explicit_write(
     authenticated_client, sec_db, tmp_path, monkeypatch
 ):
