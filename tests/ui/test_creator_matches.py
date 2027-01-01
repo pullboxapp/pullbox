@@ -55,6 +55,26 @@ async def credits(
     return series.id, people
 
 
+async def test_creator_preview_scores_off_the_request_loop(sec_db, monkeypatch):
+    from threading import get_ident
+
+    from pullbox.services import creator_links, creator_matches
+
+    threads = []
+    links = creator_links.links
+
+    def score(roster):
+        threads.append(get_ident())
+        return links(roster)
+
+    async with sec_db.begin() as db:
+        sid, _ = await credits(db)
+        monkeypatch.setattr(creator_links, "links", score)
+        plan = await creator_matches.preview(db, sid, 1, images=False)
+        assert plan.title == "The Secret"
+        assert threads and get_ident() not in threads
+
+
 @pytest.mark.parametrize(
     "role", ["Writer", "Editor", "Assistant Editor", "Associate Editor", "Penciler"]
 )

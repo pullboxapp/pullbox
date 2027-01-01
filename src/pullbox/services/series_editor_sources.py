@@ -155,13 +155,22 @@ def _matches(
 
 
 async def _links(session: AsyncSession, series_id: int) -> Links:
+    return (await verified_series_links(session, {series_id}))[series_id]
+
+
+async def verified_series_links(session: AsyncSession, ids: set[int]) -> dict[int, Links]:
+    links: dict[int, Links] = {sid: {} for sid in ids}
     rows = await session.execute(
-        select(Link.identity_namespace, Link.id, Link.external_id, Link.revision).where(
-            Link.series_id == series_id,
+        select(
+            Link.series_id, Link.identity_namespace, Link.id, Link.external_id, Link.revision
+        ).where(
+            Link.series_id.in_(ids),
             Link.verification_state == IdentityVerificationState.VERIFIED,
         )
     )
-    return {namespace: (pk, external_id, rev) for namespace, pk, external_id, rev in rows}
+    for sid, namespace, pk, external_id, rev in rows:
+        links[sid][namespace] = (pk, external_id, rev)
+    return links
 
 
 def publication_facts(profile: ProviderSeriesRead) -> PublicationFacts:

@@ -30,6 +30,7 @@ from pullbox.services.catalog.database import (
     safe_path,
     validate_snapshot,
 )
+from pullbox.services.catalog.reader import reader_for
 from pullbox.services.catalog.retention import cleanup
 from pullbox.services.catalog.storage import (
     activate_file,
@@ -345,7 +346,7 @@ class CatalogService:
             try:
                 self._set_progress("verifying", unit="records")
                 await disk_work(
-                    validate_snapshot,
+                    reader_for(self.root).validate_installation,
                     self.root / str(relative),
                     version,
                     self._progress_reporter("records"),
@@ -393,7 +394,7 @@ class CatalogService:
                 stage.unlink(missing_ok=True)
         self._set_progress("verifying", unit="records")
         manifest = await disk_work(
-            validate_snapshot,
+            reader_for(self.root).validate_installation,
             target,
             publication.latest_version,
             self._progress_reporter("records"),

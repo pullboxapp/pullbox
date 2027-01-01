@@ -263,6 +263,7 @@
 
 <body class="h-full bg-pb-base text-pb-text font-sans" data-shell-pending hx-ext="morph"
       x-data="appShell()"
+      data-poll-scope="{{ poll_scope|default('') }}"
       hx-headers='{"X-CSRF-Token": "{{ csrf_token|default("", true) }}"}'>
 
   {#- Skip to main content (WCAG) -#}

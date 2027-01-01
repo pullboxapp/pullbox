@@ -362,6 +362,31 @@ async def _preview(db_session, target="folders"):
 
 
 @pytest.mark.asyncio
+async def test_rename_preview_checks_paths_off_the_request_loop(db_session, tmp_path, monkeypatch):
+    from threading import get_ident
+
+    from pullbox.utilities.rename_plan import RenamePlan
+
+    folder = tmp_path / "Old"
+    folder.mkdir()
+    source = folder / "Wrong.cbz"
+    source.write_bytes(b"comic")
+    await _create_library_file_fixture(db_session, tmp_path, source)
+    await _root_templates(db_session)
+    threads = []
+    evaluate = RenamePlan.evaluate
+
+    def check(*args, **kwargs):
+        threads.append(get_ident())
+        return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(RenamePlan, "evaluate", check)
+    for target in ("files", "folders"):
+        assert (await _preview(db_session, target)).items[0].actionable
+    assert len(threads) == 2 and get_ident() not in threads
+
+
+@pytest.mark.asyncio
 async def test_root_specific_nested_preview_is_read_only(db_session, tmp_path):
     folder = tmp_path / "Old"
     folder.mkdir()

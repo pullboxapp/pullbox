@@ -547,6 +547,7 @@ async def classifications(
     targets: Sequence[PublicationTarget],
     *,
     editor: bool,
+    series_values: dict[int, SavedMetadataBaseline] | None = None,
     issue_values: dict[int, SavedMetadataBaseline] | None = None,
     include_registered_file: bool = True,
 ) -> list[PublicationRead]:
@@ -557,7 +558,10 @@ async def classifications(
     issue_ids = {t.issue_id for t in targets if t.issue_id is not None}
     series_rows = await _observations(session, series_ids, issue=False)
     issue_rows = await _observations(session, issue_ids, issue=True)
-    series_values = await load_metadata_baselines(session, MetadataEntityKind.SERIES, series_ids)
+    if series_values is None:
+        series_values = await load_metadata_baselines(
+            session, MetadataEntityKind.SERIES, series_ids
+        )
     if issue_values is None:
         issue_values = await load_metadata_baselines(session, MetadataEntityKind.ISSUE, issue_ids)
     files: dict[int, dict[str, Any]] = {}

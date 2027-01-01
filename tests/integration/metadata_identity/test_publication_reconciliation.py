@@ -112,6 +112,31 @@ async def seed(db):
     return series, metron, locg
 
 
+async def test_page_reads_publication_inputs_in_batches(identity_probe_db):
+    engine, factory, _ = identity_probe_db
+    async with factory.begin() as db:
+        for i in range(20):
+            series = Series(title=f"Series {i}", sort_title=f"Series {i}")
+            db.add(series)
+            await db.flush()
+            db.add(Issue(series_id=series.id, issue_number=1, issue_type=IssueType.ANNUAL))
+    statements = []
+
+    def capture(conn, cursor, statement, *args):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", capture)
+    try:
+        async with factory() as db:
+            result = await preview(db)
+            assert len(result.groups) == 20
+            assert all(len(group.issues) == 1 for group in result.groups)
+            assert len(statements) < 30
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", capture)
+
+
 async def test_comparisons_require_current_parent_and_printing_without_writes(identity_probe_db):
     engine, factory, _ = identity_probe_db
     async with factory.begin() as db:

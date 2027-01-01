@@ -851,6 +851,7 @@ async def _reconciliation_page(
     user: InteractiveOperatorUser,
     session: DbSession,
     *,
+    preview: Literal["publishers", "languages"] | None = None,
     applied: int | None = None,
     applied_relationships: int | None = None,
     applied_imprints: int | None = None,
@@ -866,10 +867,13 @@ async def _reconciliation_page(
     publication_q: str = "",
     error: str = "",
 ) -> Response:
-    plan = await publisher_reconciliation.preview(session)
-    relationships = await publisher_relationships.preview(session)
-    imprints = await imprint_reconciliation.preview(session, relationships)
-    languages = await language_reconciliation.preview(session)
+    plan = relationships = imprints = None
+    if preview == "publishers":
+        # Imprint proposals depend on the relationship report for the same selection.
+        plan = await publisher_reconciliation.preview(session)
+        relationships = await publisher_relationships.preview(session)
+        imprints = await imprint_reconciliation.preview(session, relationships)
+    languages = await language_reconciliation.preview(session) if preview == "languages" else None
     characters = None
     character_error = ""
     if character_page:
@@ -910,22 +914,28 @@ async def _reconciliation_page(
             else "",
             applied_publications=applied_publications,
             publication_error=publication_error,
-            imprint_token=imprints.confirmation(user.id) if imprints.ready_codes else "",
+            imprint_token=imprints.confirmation(user.id)
+            if imprints and imprints.ready_codes
+            else "",
             applied_imprints=applied_imprints,
             languages=languages,
             characters=characters,
             character_error=character_error,
-            language_token=languages.confirmation(user.id) if languages.ready_ids else "",
+            language_token=languages.confirmation(user.id)
+            if languages and languages.ready_ids
+            else "",
             applied_languages=applied_languages,
             checksum_items=checksum_items,
             manual_baselines=baselines,
             checksum_error=checksum_error,
             applied_checksums=applied_checksums,
             relationship_token=relationships.confirmation(user.id)
-            if relationships.ready_ids
+            if relationships and relationships.ready_ids
             else "",
             applied_relationships=applied_relationships,
-            preview_token=plan.confirmation(user.id) if plan.ready or plan.spellings else "",
+            preview_token=plan.confirmation(user.id)
+            if plan and (plan.ready or plan.spellings)
+            else "",
             applied=applied,
             error=error,
         ),
@@ -938,6 +948,7 @@ async def reconcile_metadata(
     request: Request,
     user: InteractiveOperatorUser,
     session: DbSession,
+    preview: Literal["publishers", "languages"] | None = None,
     publication_page: int | None = Query(None, ge=1, lt=2**31),
     publication_q: str = Query("", max_length=500),
     character_page: int | None = Query(None, ge=1, lt=2**31),
@@ -948,6 +959,7 @@ async def reconcile_metadata(
         request,
         user,
         session,
+        preview=preview,
         publication_page=publication_page,
         publication_q=publication_q,
         character_page=character_page,
@@ -1005,12 +1017,13 @@ async def apply_publisher_reconciliation(
             request,
             user,
             session,
+            preview="publishers",
             error=(
                 "Nothing was changed. The preview expired or the library changed. "
                 "Review the new preview before applying."
             ),
         )
-    return await _reconciliation_page(request, user, session, applied=applied)
+    return await _reconciliation_page(request, user, session, preview="publishers", applied=applied)
 
 
 @page_router.post(
@@ -1034,12 +1047,15 @@ async def apply_publisher_relationships(
             request,
             user,
             session,
+            preview="publishers",
             error=(
                 "Nothing was changed. Pullbox could not verify the selected publisher "
                 "relationships. Review the current preview before applying."
             ),
         )
-    return await _reconciliation_page(request, user, session, applied_relationships=count)
+    return await _reconciliation_page(
+        request, user, session, preview="publishers", applied_relationships=count
+    )
 
 
 @page_router.post(
@@ -1063,12 +1079,15 @@ async def apply_imprints(
             request,
             user,
             session,
+            preview="publishers",
             error=(
                 "Nothing was changed. The imprint preview expired or the selected records "
                 "could not be verified. Review the new preview before applying."
             ),
         )
-    return await _reconciliation_page(request, user, session, applied_imprints=count)
+    return await _reconciliation_page(
+        request, user, session, preview="publishers", applied_imprints=count
+    )
 
 
 @page_router.post(
@@ -1092,12 +1111,15 @@ async def apply_languages(
             request,
             user,
             session,
+            preview="languages",
             error=(
                 "Nothing was changed. The language preview expired or the selected series "
                 "could not be verified. Review the new preview before applying."
             ),
         )
-    return await _reconciliation_page(request, user, session, applied_languages=count)
+    return await _reconciliation_page(
+        request, user, session, preview="languages", applied_languages=count
+    )
 
 
 @page_router.post(

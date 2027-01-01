@@ -895,12 +895,18 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
 
     async def _startup_catalog_check() -> None:
         from pullbox.services.catalog.contract import CatalogError
+        from pullbox.services.catalog.reader import get_catalog_reader
         from pullbox.services.catalog.service import get_catalog_service
 
         try:
             await get_catalog_service().sync()
         except CatalogError:
             logger.warning("startup_catalog_check_failed")
+
+        try:
+            await get_catalog_reader().warmup()
+        except (CatalogError, OSError, ValueError, KeyError):
+            logger.warning("startup_catalog_validation_failed")
 
     catalog_startup_task = asyncio.create_task(_startup_catalog_check())
     _startup_background_tasks.add(catalog_startup_task)

@@ -1,6 +1,7 @@
 """Preview the missing publication fields supported by current provider evidence."""
 
 from dataclasses import dataclass, replace
+from itertools import batched
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,10 +26,11 @@ from pullbox.services import publication_evidence
 from pullbox.services.metadata_assembly import FieldPriority
 from pullbox.services.metadata_baselines import (
     MetadataBaselineConflictError,
-    load_metadata_baseline,
+    SavedMetadataBaseline,
+    load_metadata_baselines,
 )
 from pullbox.services.metadata_sources import read_source_policies
-from pullbox.services.publication_classification import classification
+from pullbox.services.publication_classification import PublicationTarget, classifications
 from pullbox.services.publication_evidence import Catalogs, ComparisonGap, Evidence, SeriesEvidence
 from pullbox.services.publication_title_proof import EditionProof
 
@@ -333,15 +335,44 @@ def _protected(snapshot: MetadataSnapshot | None) -> set[str]:
     return fields
 
 
+type _Current = tuple[PublicationRead, SavedMetadataBaseline | None]
+
+
+async def _read_current(
+    db: AsyncSession, targets: tuple[PublicationTarget, ...]
+) -> dict[tuple[int, int | None], _Current]:
+    """Isolate bad baselines without withholding unrelated records on the page."""
+    try:
+        parents = await load_metadata_baselines(db, Kind.SERIES, {t.series_id for t in targets})
+        children = await load_metadata_baselines(
+            db, Kind.ISSUE, {t.issue_id for t in targets if t.issue_id is not None}
+        )
+    except MetadataBaselineConflictError:
+        if len(targets) == 1:
+            return {}
+        mid = len(targets) // 2
+        return await _read_current(db, targets[:mid]) | await _read_current(db, targets[mid:])
+    facts = await classifications(
+        db, targets, editor=False, series_values=parents, issue_values=children
+    )
+    return {
+        (t.series_id, t.issue_id): (
+            fact,
+            parents.get(t.series_id) if t.issue_id is None else children.get(t.issue_id),
+        )
+        for t, fact in zip(targets, facts, strict=True)
+    }
+
+
 async def _record(
     db: AsyncSession,
     catalogs: Catalogs,
     series: Series,
     data: SeriesEvidence,
+    saved: _Current | None,
     issue: Issue | None = None,
     parent: Record | None = None,
 ) -> Record:
-    iid = issue.id if issue else None
     kind = Kind.ISSUE if issue else Kind.SERIES
     legacy = issue.issue_type if issue else series.series_type
     local_id = issue.id if issue else series.id
@@ -350,13 +381,11 @@ async def _record(
         title = f"{title} #{issue.effective_issue_number_text}"
     elif series.year_start:
         title = f"{title} ({series.year_start})"
-    try:
-        current = await classification(db, series, iid)
-        baseline = await load_metadata_baseline(db, kind, local_id)
-    except MetadataBaselineConflictError:
+    if saved is None:
         return Record(
             local_id, title, legacy.display_name, (), "The saved metadata could not be verified."
         )
+    current, baseline = saved
     snapshot = baseline.snapshot if baseline else None
     offers = data.issues.get(local_id, []) if issue else data.series
     reason = ""
@@ -445,6 +474,14 @@ async def _record(
 
 
 async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
+    # Apply must read fresh inputs under the write lock, never reuse a preview.
+    return (await _groups(db, [series], catalogs))[0]
+
+
+async def _groups(db: AsyncSession, page: list[Series], catalogs: Catalogs) -> list[Group]:
+    if not page:
+        return []
+    numbers: dict[int, dict[int, str]] = {s.id: {} for s in page}
     rows = (
         await db.execute(
             select(Issue, IssueEdition.edition_format, IssueEdition.cover_type)
@@ -463,14 +500,14 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
                 IssueEdition,
                 (IssueEdition.issue_id == Issue.id) & (IssueEdition.edition_key == "library"),
             )
-            .where(Issue.series_id == series.id)
-            .order_by(Issue.issue_number, Issue.id)
+            .where(Issue.series_id.in_(numbers))
+            .order_by(Issue.series_id, Issue.issue_number, Issue.id)
             .execution_options(populate_existing=True)
         )
     ).all()
-    numbers = {issue.id: issue.effective_issue_number_text for issue, _, _ in rows}
-    data = await publication_evidence.collect(db, series, numbers, catalogs)
-    parent = await _record(db, catalogs, series, data)
+    for issue, _, _ in rows:
+        numbers[issue.series_id][issue.id] = issue.effective_issue_number_text
+    evidence = await publication_evidence.collect_page(db, page, numbers, catalogs)
     # A stored observation or import snapshot can outlive its provider response.
     link = IssueExternalIdentity
     fact = PublicationClassification
@@ -479,7 +516,7 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
         .join(Issue)
         .join(fact, fact.issue_identity_id == link.id)
         .where(
-            Issue.series_id == series.id,
+            Issue.series_id.in_(numbers),
             link.verification_state == IdentityVerificationState.VERIFIED,
             link.external_id == fact.external_id,
             link.revision == fact.identity_revision,
@@ -489,21 +526,46 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
         select(LibraryFile.issue_id)
         .join(Issue, Issue.id == LibraryFile.issue_id)
         .where(
-            Issue.series_id == series.id,
+            Issue.series_id.in_(numbers),
             LibraryFile.naming_snapshot["publication"]["issue_id"].as_string().is_not(None),
         )
     )
     separate = set(await db.scalars(recorded.union_all(imported)))
-    issues = []
+    members: dict[int, list[Issue]] = {s.id: [] for s in page}
     for issue, saved_format, cover_type in rows:
         if (
             issue.issue_type != IssueType.ISSUE
             or saved_format
             or cover_type
-            or issue.id in data.issues
+            or issue.id in evidence[issue.series_id].issues
             or issue.id in separate
         ):
-            issues.append(await _record(db, catalogs, series, data, issue, parent))
+            members[issue.series_id].append(issue)
+
+    targets = [
+        PublicationTarget(s.id, s.series_type, s.binding, iid)
+        for s in page
+        for iid in [None, *(i.id for i in members[s.id])]
+    ]
+    current = {}
+    for batch in batched(targets, 200):
+        current.update(await _read_current(db, batch))
+    groups = []
+    for series in page:
+        sid = series.id
+        data = evidence[sid]
+        parent = await _record(db, catalogs, series, data, current.get((sid, None)))
+        issues = [
+            await _record(db, catalogs, series, data, current.get((sid, issue.id)), issue, parent)
+            for issue in members[sid]
+        ]
+        groups.append(_report(catalogs, data, parent, issues, len(numbers[sid])))
+    return groups
+
+
+def _report(
+    catalogs: Catalogs, data: SeriesEvidence, parent: Record, issues: list[Record], total: int
+) -> Group:
     available: set[Namespace] = set()
     classified: set[Namespace] = set()
     for offer in data.series:
@@ -514,7 +576,7 @@ async def _group(db: AsyncSession, series: Series, catalogs: Catalogs) -> Group:
     return Group(
         parent,
         tuple(issues),
-        len(rows),
+        total,
         tuple(
             ComparisonNotice(_PROVIDERS[n], data.gaps.get(n) or catalogs.missing_reason(n))
             for n in sorted(data.links.keys() - available, key=_PROVIDERS.__getitem__)
@@ -537,5 +599,5 @@ async def preview(db: AsyncSession, *, query: str = "", page: int = 1) -> Previe
             .limit(PAGE_SIZE)
             .offset((page - 1) * PAGE_SIZE)
         )
-        groups = [await _group(db, series, catalogs) for series in selected]
+        groups = await _groups(db, list(selected), catalogs)
         return Preview(tuple(groups), total, page, query, tuple(sorted(catalogs.notices)))

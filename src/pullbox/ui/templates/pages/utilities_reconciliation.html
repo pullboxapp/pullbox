@@ -28,11 +28,17 @@
     <p class="text-sm text-pb-success" role="status">Updated {{ applied }} record{{ '' if applied == 1 else 's' }}. No files were changed.</p>
   {% endif %}
 
+  {% if not plan %}
+    {% call section_card(title="Publishers and imprints", eyebrow="Library preview", title_style="plain",
+        description="Compare publisher names, verified publisher relationships and imprints.") %}
+      <a class="btn-primary" href="{{ url }}?preview=publishers">Preview publishers and imprints</a>
+    {% endcall %}
+  {% else %}
   {% call section_card(title="Publisher names", eyebrow="Library preview", title_style="plain",
       description="Only selected series and Story Arcs will change. Imprints and indicia publishers stay as they are.") %}
     <div class="flex flex-wrap items-center justify-between gap-3">
       <p class="text-sm text-pb-text-sec">{{ plan.ready }} ready to update{% if plan.spellings %} &middot; {{ plan.requiring_confirmation }} need confirmation{% endif %} &middot; {{ plan.held|length }} held for review</p>
-      <a class="btn-ghost btn-sm" href="{{ url }}">Refresh preview</a>
+      <a class="btn-ghost btn-sm" href="{{ url }}?preview=publishers">Refresh preview</a>
     </div>
     {% if plan.changes %}
       <form method="post" action="{{ url }}" hx-post="{{ url }}" hx-target="#reconcile-metadata"
@@ -245,10 +251,13 @@
       {% endif %}
     {% endcall %}
   </section>
+  {% endif %}
   <section id="language-preview" aria-label="Series language preview">
     {% call section_card(title="Series languages", eyebrow="Library preview", title_style="plain",
         description="Standardize saved languages to two-letter ISO 639-1 codes. Locked fields, blank values and alternate publication titles stay unchanged.") %}
-      {% if languages.records %}
+      {% if not languages %}
+        <a class="btn-primary" href="{{ url }}?preview=languages#language-preview">Preview series languages</a>
+      {% elif languages.records %}
         {% if language_token %}
         <form method="post" action="{{ url }}/languages" hx-post="{{ url }}/languages"
               hx-target="#reconcile-metadata" hx-select="#reconcile-metadata" hx-swap="outerHTML show:top"

@@ -151,6 +151,7 @@ def test_reconcile_publishers(
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{seeded_server}/utilities")
     page.get_by_test_id("utilities-overview-card-reconcile-metadata").click()
+    page.get_by_role("link", name="Preview publishers and imprints").click()
     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
     panel = page.locator("#reconcile-metadata")
     expect(panel.get_by_role("link", name="Tim Ginger")).to_have_attribute("href", "/series/10010")
@@ -245,6 +246,7 @@ def test_confirm_locked_spelling_separately(authed_page, seeded_server, width, t
     page = authed_page
     page.set_viewport_size({"width": width, "height": 900})
     page.goto(f"{seeded_server}/utilities/reconcile-metadata")
+    page.get_by_role("link", name="Preview publishers and imprints").click()
     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
     panel = page.locator("#reconcile-metadata")
     form = panel.get_by_role("form", name=f"Standardize {source} to {name}?")

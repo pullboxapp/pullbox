@@ -9690,6 +9690,104 @@ function utilityControls(job) {
   }
 }
 
+// Share only successful reads for this login. No persisted results or leader
+// lease: if the publishing tab closes, every other tab still has a local timer.
+function shareUtilityPoll(topic, receive) {
+  const scope = document.body.dataset.pollScope;
+  if (!scope || typeof BroadcastChannel === "undefined") return null;
+  try {
+    const channel = new BroadcastChannel("pullbox:" + scope + ":" + topic);
+    let latest = 0;
+    let received = 0;
+    let pendingUntil = 0;
+    channel.onmessage = ({ data }) => {
+      if (data?.pending) {
+        pendingUntil = Date.now() + 1000;
+        return;
+      }
+      if (!data || !Number.isFinite(data.startedAt) || data.startedAt < latest) return;
+      if (receive(data.payload, data.startedAt) !== false) {
+        pendingUntil = 0;
+        latest = data.startedAt;
+        received = Date.now();
+      }
+    };
+    return {
+      firstRead(read, fallback) {
+        if (!navigator.locks) return read();
+        return navigator.locks.request(channel.name, { ifAvailable: true }, lock => {
+          if (received) return;
+          return lock ? read() : fallback();
+        }).catch(() => read());
+      },
+      begin() {
+        try { channel.postMessage({ pending: true }); } catch (_) { /* best effort */ }
+      },
+      pending() { return Date.now() < pendingUntil; },
+      publish(payload, startedAt) {
+        if (startedAt < latest) return;
+        latest = startedAt;
+        received = 0;
+        try { channel.postMessage({ payload, startedAt }); } catch (_) { /* local polling continues */ }
+      },
+      recent(ms) { return Date.now() - received < ms; },
+      close() { channel.close(); },
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function shareSidebarCounts() {
+  const channels = new Map();
+  for (const key of ["intervention", "health"]) {
+    const channel = shareUtilityPoll("badge:" + key, value => {
+      const badge = document.getElementById("sidebar-badge-" + key)?.querySelector("[data-sidebar-count]");
+      if (!badge || document.hidden || !Number.isSafeInteger(value?.count) || value.count < 0) return false;
+      const { count, error } = value;
+      badge.dataset.sidebarCount = String(count);
+      badge.textContent = count ? String(count) : "";
+      badge.classList.toggle("count-badge-error", count > 0 && error);
+      badge.classList.toggle("count-badge-warning", count > 0 && !error);
+      badge.classList.toggle("count-badge-neutral", !count);
+      badge.classList.toggle("opacity-0", !count);
+      if (count) badge.removeAttribute("aria-hidden");
+      else badge.setAttribute("aria-hidden", "true");
+    });
+    if (channel) channels.set(key, channel);
+  }
+  if (!channels.size) return null;
+  const requests = new WeakMap();
+  function before(event) {
+    const { elt, xhr } = event.detail;
+    const channel = channels.get(elt?.dataset?.sidebarBadgeKey);
+    if (!channel) return;
+    if (channel.pending() || channel.recent(9500)) {
+      event.preventDefault();
+      return;
+    }
+    channel.begin();
+    requests.set(xhr, { channel, startedAt: Date.now() });
+  }
+  function after(event) {
+    const request = requests.get(event.detail.xhr);
+    if (!request) return;
+    const badge = event.detail.target.querySelector("[data-sidebar-count]");
+    if (!badge) return;
+    request.channel.publish({
+      count: Number(badge.dataset.sidebarCount),
+      error: badge.classList.contains("count-badge-error"),
+    }, request.startedAt);
+  }
+  document.addEventListener("htmx:beforeRequest", before);
+  document.addEventListener("htmx:afterSwap", after);
+  return () => {
+    document.removeEventListener("htmx:beforeRequest", before);
+    document.removeEventListener("htmx:afterSwap", after);
+    for (const channel of channels.values()) channel.close();
+  };
+}
+
 function utilitiesQueue(config) {
   var cfg = config || {};
 
@@ -9710,6 +9808,7 @@ function utilitiesQueue(config) {
     _pollInterval: null,
     _queueLoading: false,
     _queueRevision: 0,
+    _queueShare: null,
     controlBusy: {},
     historyBusy: false,
     _pendingRollbacks: {},
@@ -9733,6 +9832,10 @@ function utilitiesQueue(config) {
         this.pollQueue();
       }
       if (cfg.pollQueue !== false) {
+        this._queueShare = shareUtilityPoll("queue", data => {
+          if (document.hidden || self.expandedJob || self._queueLoading) return false;
+          self.acceptQueue(data);
+        });
         this.startPolling();
       }
       // Debounced search for log viewer
@@ -10241,13 +10344,17 @@ function utilitiesQueue(config) {
 
     destroy: function () {
       this._queueRevision++;
+      this._queueShare?.close();
       clearInterval(this._pollInterval);
       clearTimeout(this._logDebounceTimer);
     },
 
     pollQueue: function () {
       // Leave an expanded log viewer undisturbed, including when switching tabs.
-      if (!document.hidden && !this.expandedJob && !this._queueLoading) this.loadQueue();
+      if (document.hidden || this.expandedJob || this._queueLoading ||
+          this._queueShare?.pending() || this._queueShare?.recent(4700)) return;
+      this._queueShare?.begin();
+      this.loadQueue();
     },
 
     startPolling: function () {
@@ -10258,6 +10365,7 @@ function utilitiesQueue(config) {
     loadQueue: async function () {
       var self = this;
       const revision = ++self._queueRevision;
+      const startedAt = Date.now();
       self._queueLoading = true;
       try {
         const response = await fetch("/api/v1/utilities/queue/jobs", {
@@ -10266,31 +10374,37 @@ function utilitiesQueue(config) {
         if (response.ok) {
           const data = await response.json();
           if (revision !== self._queueRevision) return;
-          if (data.stats) {
-            self.stats = data.stats;
-            for (const key of ["running", "queued", "paused", "total_completed"]) {
-              const value = String(data.stats[key] || 0);
-              const gauge = document.querySelector('[data-utility-stat="' + key + '"]');
-              const dock = document.getElementById("utility-count-" + key);
-              if (gauge) gauge.textContent = value;
-              if (dock) dock.textContent = value;
-            }
-          }
-          self.jobs = data.jobs || [];
-          Object.keys(self._pendingRollbacks).forEach(function (parentId) {
-            var rollbackJob = self.jobs.find(function (candidate) {
-              return candidate && candidate.job_type === "rollback" && String(candidate.parent_job_id) === parentId;
-            });
-            if (rollbackJob || Date.now() - self._pendingRollbacks[parentId] >= 15000) {
-              delete self._pendingRollbacks[parentId];
-            }
-          });
+          self.acceptQueue(data);
+          self._queueShare?.publish(data, startedAt);
         }
       } catch (error) {
         console.error("Failed to load utilities queue:", error);
       } finally {
         if (revision === self._queueRevision) self._queueLoading = false;
       }
+    },
+
+    acceptQueue: function (data) {
+      var self = this;
+      if (data.stats) {
+        self.stats = data.stats;
+        for (const key of ["running", "queued", "paused", "total_completed"]) {
+          const value = String(data.stats[key] || 0);
+          const gauge = document.querySelector('[data-utility-stat="' + key + '"]');
+          const dock = document.getElementById("utility-count-" + key);
+          if (gauge) gauge.textContent = value;
+          if (dock) dock.textContent = value;
+        }
+      }
+      self.jobs = data.jobs || [];
+      Object.keys(self._pendingRollbacks).forEach(function (parentId) {
+        var rollbackJob = self.jobs.find(function (candidate) {
+          return candidate && candidate.job_type === "rollback" && String(candidate.parent_job_id) === parentId;
+        });
+        if (rollbackJob || Date.now() - self._pendingRollbacks[parentId] >= 15000) {
+          delete self._pendingRollbacks[parentId];
+        }
+      });
     },
 
     controlJob: async function (jobId, action) {
@@ -13784,6 +13898,8 @@ function appShell() {
     activityPageOffset: 0,
     activityPageSize: 20,
     activityPollTimer: null,
+    activityShare: null,
+    stopSidebarSharing: null,
     artworkRetryTimer: null,
     artworkRetryNow: 0,
     activityExpiryTimer: null,
@@ -13835,6 +13951,8 @@ function appShell() {
 
     destroy: function () {
       this.activityDestroyed = true;
+      this.activityShare?.close();
+      this.stopSidebarSharing?.();
       this.pauseActivity();
       document.removeEventListener("visibilitychange", this.activityVisibilityHandler);
       document.removeEventListener("pullbox:styles-ready", this.activityVisibilityHandler);
@@ -13881,6 +13999,13 @@ function appShell() {
 
     bootstrapActivity: function () {
       var self = this;
+      self.stopSidebarSharing = shareSidebarCounts();
+      self.activityShare = shareUtilityPoll("activity", (payload, startedAt) => {
+        if (!self.canRefreshActivity() || self.activityOffset || self.activityRefreshing ||
+            self.activityRefreshQueued) return false;
+        self.acceptActivity(payload, 0, startedAt);
+        self.scheduleActivityPoll(4000);
+      });
       // Short requests leave HTTP/1.1 connections available to other tabs.
       self.activityVisibilityHandler = function () {
         if (self.canRefreshActivity()) self.refreshActivity();
@@ -13899,7 +14024,14 @@ function appShell() {
       document.addEventListener("pullbox:styles-ready", self.activityVisibilityHandler);
       window.addEventListener("pagehide", self.activityPageHideHandler);
       window.addEventListener("pageshow", self.activityPageShowHandler);
-      self.refreshActivity();
+      if (self.activityShare && self.canRefreshActivity()) {
+        self.activityShare.firstRead(
+          () => self.refreshActivity(),
+          () => self.scheduleActivityPoll(1000),
+        );
+      } else {
+        self.refreshActivity();
+      }
     },
 
     toggleActivity: function () {
@@ -13961,7 +14093,7 @@ function appShell() {
       self.activityRequestTimer = window.setTimeout(function () {
         controller.abort();
       }, 15000);
-      fetch("/api/v1/activity" + (offset ? "?offset=" + offset : ""), {
+      return fetch("/api/v1/activity" + (offset ? "?offset=" + offset : ""), {
         headers: { Accept: "application/json" },
         signal: controller.signal,
       })
@@ -13973,32 +14105,9 @@ function appShell() {
         })
         .then(function (payload) {
           if (!self.canRefreshActivity()) return;
-          var operations = payload && Array.isArray(payload.operations) ? payload.operations : [];
-          var total = Math.max(0, Number(payload && payload.total_count) || operations.length);
-          var lastOffset = Math.max(0, Math.ceil(total / self.activityPageSize) - 1) * self.activityPageSize;
-          if (offset !== self.activityOffset || offset > lastOffset) {
-            self.activityOffset = Math.min(self.activityOffset, lastOffset);
-            self.activityRefreshQueued = true;
-            return;
+          if (self.acceptActivity(payload, offset, startedAt) && offset === 0) {
+            self.activityShare?.publish(payload, startedAt);
           }
-          self.activityOperations =
-            operations;
-          self.tickArtworkRetry();
-          self.activityTotalCount = total;
-          self.activityPageOffset = offset;
-          self.activityActiveCount = Math.max(
-            0,
-            Number(payload && payload.active_count) || 0,
-          );
-          self.activitySpinnerCount = Math.max(
-            0,
-            Number(payload && payload.spinner_count) || 0,
-          );
-          self.activityAttentionCount = Math.max(
-            0,
-            Number(payload && payload.attention_count) || 0,
-          );
-          self.scheduleActivityExpiry(payload.refresh_after_ms, Date.now() - startedAt);
         })
         .catch(function () {
           // Activity is supplemental; a transient failure must not interrupt the page.
@@ -14014,6 +14123,36 @@ function appShell() {
           }
           self.scheduleActivityPoll(3000);
         });
+    },
+
+    acceptActivity: function (payload, offset, startedAt) {
+      var self = this;
+      var operations = payload && Array.isArray(payload.operations) ? payload.operations : [];
+      var total = Math.max(0, Number(payload && payload.total_count) || operations.length);
+      var lastOffset = Math.max(0, Math.ceil(total / self.activityPageSize) - 1) * self.activityPageSize;
+      if (offset !== self.activityOffset || offset > lastOffset) {
+        self.activityOffset = Math.min(self.activityOffset, lastOffset);
+        self.activityRefreshQueued = true;
+        return;
+      }
+      self.activityOperations = operations;
+      self.tickArtworkRetry();
+      self.activityTotalCount = total;
+      self.activityPageOffset = offset;
+      self.activityActiveCount = Math.max(
+        0,
+        Number(payload && payload.active_count) || 0,
+      );
+      self.activitySpinnerCount = Math.max(
+        0,
+        Number(payload && payload.spinner_count) || 0,
+      );
+      self.activityAttentionCount = Math.max(
+        0,
+        Number(payload && payload.attention_count) || 0,
+      );
+      self.scheduleActivityExpiry(payload.refresh_after_ms, Date.now() - startedAt);
+      return true;
     },
 
     isMetadataSync: function (operation) {

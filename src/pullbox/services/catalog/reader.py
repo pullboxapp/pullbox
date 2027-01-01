@@ -24,7 +24,7 @@ from pullbox.services.catalog.database import open_readonly, safe_path, validate
 from pullbox.services.catalog.storage import disk_work, load_json
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
 logger = structlog.get_logger(__name__)
@@ -96,16 +96,43 @@ class CatalogReader:
 
         return await disk_work(mounted)
 
-    def _generation(self) -> tuple[Path, datetime]:
-        path, version, cutoff = self._active_file()
+    async def warmup(self) -> None:
+        """Validate the mounted generation off the event loop, without any network I/O."""
+        await self.cache_token()
+
+    @staticmethod
+    def _identity(path: Path) -> tuple[str, int, int, int]:
         stat = path.stat()
-        identity = (str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        return str(path), stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+    def _remember(self, path: Path, identity: tuple[str, int, int, int]) -> None:
+        if self._identity(path) != identity:
+            raise CatalogError("Catalog changed during validation. Retry the catalog check.")
+        if len(self._validated) >= 8:
+            self._validated.clear()
+        self._validated.add(identity)
+
+    def validate_installation(
+        self, path: Path, version: str, progress: Callable[[int, int], None]
+    ) -> dict[str, Any]:
+        # Always run the installer's full check. Readers can keep using the old
+        # generation until activation without repeating this check afterward.
+        try:
+            identity = self._identity(path)
+            manifest = validate_snapshot(path, version, progress)
+            with self._validation_lock:
+                self._remember(path, identity)
+        except OSError as exc:
+            raise CatalogError("Catalog file unavailable. Retry the catalog update.") from exc
+        return manifest
+
+    def _generation(self) -> tuple[Path, datetime]:
         with self._validation_lock:
+            path, version, cutoff = self._active_file()
+            identity = self._identity(path)
             if identity not in self._validated:
                 validate_snapshot(path, version)
-                if len(self._validated) >= 8:
-                    self._validated.clear()
-                self._validated.add(identity)
+                self._remember(path, identity)
         return path, cutoff
 
     def _query(self, sql: str, params: tuple[object, ...]) -> tuple[list[Any], datetime]:
@@ -310,9 +337,9 @@ class CatalogReader:
 
 
 @lru_cache(maxsize=4)
-def _reader(root: Path) -> CatalogReader:
+def reader_for(root: Path) -> CatalogReader:
     return CatalogReader(root)
 
 
 def get_catalog_reader() -> CatalogReader:
-    return _reader(get_settings().data_dir / "catalog")
+    return reader_for(get_settings().data_dir / "catalog")

@@ -27,6 +27,31 @@ def installed_reader(tmp_path, *, legacy_series=False):
     return CatalogReader(root)
 
 
+async def test_warmup_validates_once_and_does_not_trust_a_replacement(tmp_path, monkeypatch):
+    import asyncio
+    import threading
+
+    from pullbox.services.catalog import reader as module
+
+    reader = installed_reader(tmp_path)
+    validate = module.validate_snapshot
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(threading.get_ident())
+        return validate(*args, **kwargs)
+
+    monkeypatch.setattr(module, "validate_snapshot", counted)
+    await asyncio.gather(reader.warmup(), reader.warmup())
+    assert len(calls) == 1 and calls[0] != threading.get_ident()
+    assert await reader.search("Batman")
+    assert len(calls) == 1
+    (reader.root / "bases/20260913T050000Z.db").write_bytes(b"corrupt")
+    with pytest.raises(CatalogError):
+        await reader.cache_token()
+    assert len(calls) == 2
+
+
 async def test_alias_search_returns_existing_comicvine_identity(tmp_path):
     reader = installed_reader(tmp_path)
     results = await reader.search("Dark Knight")

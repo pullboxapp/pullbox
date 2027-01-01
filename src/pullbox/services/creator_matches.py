@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -108,6 +109,32 @@ async def preview(
             raise ValueError("Series not found")
         title = series.title + (f" ({series.year_start})" if series.year_start else "")
     roster = await creator_links.evidence(db)
+    plan = await asyncio.to_thread(_score, roster, title, series_id, page, view)
+    visible = plan.groups
+    signer = _signer()
+    for card in visible:
+        fingerprint = hashlib.sha256("".join(row.stamp for row in card.rows).encode()).hexdigest()
+        for row in card.rows:
+            row.stamp = fingerprint
+            row.token = signer.dumps(
+                [
+                    owner,
+                    series_id,
+                    page,
+                    view,
+                    card.people[0].id,
+                    row.link.target[0].id,
+                    fingerprint,
+                ]
+            )
+    if visible and images:
+        plan.portraits = await creator_artwork.cached_ids(
+            db, (p for c in visible for row in c.rows for p in c.people + row.link.target)
+        )
+    return plan
+
+
+def _score(roster: Roster, title: str, series_id: int | None, page: int, view: View) -> Preview:
     cards: dict[int, Card] = {}
     for edge in creator_links.links(roster):
         row = _row(edge, roster)
@@ -130,28 +157,7 @@ async def preview(
         )
     )
     visible = groups[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
-    plan = Preview(title, visible, counts, (len(groups) + PAGE_SIZE - 1) // PAGE_SIZE)
-    signer = _signer()
-    for card in visible:
-        fingerprint = hashlib.sha256("".join(row.stamp for row in card.rows).encode()).hexdigest()
-        for row in card.rows:
-            row.stamp = fingerprint
-            row.token = signer.dumps(
-                [
-                    owner,
-                    series_id,
-                    page,
-                    view,
-                    card.people[0].id,
-                    row.link.target[0].id,
-                    fingerprint,
-                ]
-            )
-    if visible and images:
-        plan.portraits = await creator_artwork.cached_ids(
-            db, (p for c in visible for row in c.rows for p in c.people + row.link.target)
-        )
-    return plan
+    return Preview(title, visible, counts, (len(groups) + PAGE_SIZE - 1) // PAGE_SIZE)
 
 
 async def decide(

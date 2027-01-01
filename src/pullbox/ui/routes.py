@@ -6,6 +6,7 @@ Authenticated routes use require_auth; unauthenticated routes
 (login, setup) are accessible without credentials.
 """
 
+import hashlib
 import json
 import shutil
 from collections.abc import Mapping, Sequence
@@ -259,6 +260,9 @@ def _ctx(request: Request, user: object | None = None, **kwargs: object) -> dict
         "app_shell_asset_version": app_shell_asset_version,
         "user": user,
         "csrf_token": csrf_token,
+        "poll_scope": hashlib.sha256(f"utility-poll-v1:{csrf_token}".encode()).hexdigest()
+        if csrf_token and user
+        else "",
         "display_config": display_config,
         "reader_enabled": get_settings().reader_enabled,
         **sidebar_context,

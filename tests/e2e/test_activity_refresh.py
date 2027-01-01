@@ -46,6 +46,118 @@ def activity_page(authed_page, seeded_server):
     yield page
 
 
+def test_automatic_badge_and_queue_reads_are_shared_but_controls_refresh(
+    authed_page, seeded_server
+):
+    first = authed_page
+    second = first.context.new_page()
+    badges, queues, pending = [], [], []
+
+    def badge(route):
+        badges.append(route.request.frame.page)
+        pending.append(route)
+
+    def queue(route):
+        queues.append(route.request.frame.page)
+        route.fulfill(json={"jobs": [], "stats": {"total_completed": len(queues)}})
+
+    host = "Alpine.$data(document.querySelector('[data-testid=utilities-queue-panel]'))"
+    try:
+        for page in (first, second):
+            page.route("**/health/badge", badge)
+            page.route("**/api/v1/utilities/queue/jobs", queue)
+            page.goto(f"{seeded_server}/utilities?tab=queue")
+            page.wait_for_function(f"{host}._queueLoading === false")
+        queues.clear()
+        first.evaluate(f"{host}.loadQueue()")
+        with first.expect_request("**/health/badge"):
+            first.evaluate("""() => {
+                const el = document.querySelector('[data-sidebar-badge-key=health]');
+                htmx.ajax('GET', el.getAttribute('hx-get'), {source:el, target:el, swap:'innerHTML'});
+            }""")
+        suppressed = """() => {
+            const el = document.querySelector('[data-sidebar-badge-key=health]');
+            const event = new CustomEvent('htmx:beforeRequest', {
+                detail:{elt:el, xhr:new XMLHttpRequest()}, cancelable:true, bubbles:true
+            });
+            return !el.dispatchEvent(event);
+        }"""
+        assert second.evaluate(suppressed)
+        assert badges == [first]
+        pending[0].fulfill(
+            content_type="text/html",
+            body='<span data-sidebar-count="9" class="count-badge count-badge-error">9</span>',
+        )
+        expect(first.get_by_test_id("sidebar-badge-health")).to_have_text("9", timeout=2000)
+        expect(second.get_by_test_id("sidebar-badge-health")).to_have_text("9", timeout=2000)
+        assert (
+            second.get_by_test_id("sidebar-badge-health")
+            .locator("span")
+            .evaluate("el => el.classList.contains('count-badge-error')")
+        )
+        second.evaluate(f"{host}.pollQueue()")
+        second.evaluate(f"{host}.loadQueue()")
+        assert queues.count(second) == 1
+        assert second.evaluate(suppressed)
+        assert badges == [first]
+    finally:
+        second.close()
+
+
+def test_simultaneous_open_reuses_inflight_activity(authed_page, seeded_server):
+    first = authed_page
+    second = first.context.new_page()
+    held = []
+    try:
+        for page in (first, second):
+            page.route("**/api/v1/activity", lambda route: held.append(route))
+            page.goto(f"{seeded_server}/utilities")
+            page.wait_for_function("""() => {
+                const shell = Alpine.$data(document.body);
+                return shell.activityRefreshing || shell.activityPollTimer;
+            }""")
+        assert len(held) == 1
+        held[0].fulfill(json=payload(ids=[17]))
+        for page in (first, second):
+            page.wait_for_function(
+                "Alpine.$data(document.body).activityOperations[0]?.id === 17", timeout=2000
+            )
+        assert len(held) == 1
+    finally:
+        second.close()
+
+
+def test_activity_shared_across_visible_tabs_and_survives_leader_close(authed_page, seeded_server):
+    first = authed_page
+    second = first.context.new_page()
+    requests = []
+
+    def serve(route):
+        requests.append(route.request.frame.page)
+        route.fulfill(json=payload(ids=[len(requests)]))
+
+    for page in (first, second):
+        page.route("**/api/v1/activity", serve)
+        page.goto(f"{seeded_server}/utilities")
+        page.wait_for_function("Alpine.$data(document.body).activityOperations.length === 1")
+    try:
+        second.evaluate("Alpine.$data(document.body).refreshActivity()")
+        second.wait_for_function("Alpine.$data(document.body).activityOperations[0].id === 3")
+        first.wait_for_function(
+            "Alpine.$data(document.body).activityOperations[0].id === 3", timeout=2000
+        )
+        first.wait_for_function("Alpine.$data(document.body).activityOperations[0].id >= 4")
+        second.wait_for_function("Alpine.$data(document.body).activityOperations[0].id >= 4")
+        assert len(requests) == 4
+        second.close()
+        first.wait_for_function(
+            "Alpine.$data(document.body).activityOperations[0].id >= 5", timeout=8000
+        )
+    finally:
+        if not second.is_closed():
+            second.close()
+
+
 def test_activity_never_reserves_a_permanent_browser_connection(activity_page):
     page = activity_page
     assert page.evaluate("!window.activityStream")

@@ -246,6 +246,7 @@ async def _series(
     series: Series,
     data: SeriesEvidence,
     catalogs: Catalogs,
+    saved: dict[int, SeriesProviderObservation],
 ) -> None:
     links = data.links
     cover_year = None
@@ -295,14 +296,6 @@ async def _series(
                         local = replace(local, reason="", edition=proof)
                 data.series.append(local)
 
-    saved = {
-        r.identity_id: r
-        for r in await db.scalars(
-            select(SeriesProviderObservation).where(
-                SeriesProviderObservation.identity_id.in_([v[0] for v in links.values()])
-            )
-        )
-    }
     now = datetime.now(UTC)
     for namespace, (pk, external, revision) in links.items():
         record = saved.get(pk)
@@ -585,43 +578,56 @@ async def _locg(
                 )
 
 
-async def collect(
-    db: AsyncSession,
-    series: Series,
-    numbers: dict[int, str],
-    catalogs: Catalogs,
-) -> SeriesEvidence:
-    links = await series_editor_sources._links(db, series.id)
-    data = SeriesEvidence(links, {}, set())
-    if len(numbers) == 1 and series.issue_count == 1:
-        data.sole_issue_id = next(iter(numbers))
-    for claim in await db.scalars(
-        select(IssueExternalIdentity)
+async def collect_page(
+    db: AsyncSession, page: list[Series], numbers: dict[int, dict[int, str]], catalogs: Catalogs
+) -> dict[int, SeriesEvidence]:
+    links = await series_editor_sources.verified_series_links(db, set(numbers))
+    evidence = {sid: SeriesEvidence(refs, {}, set()) for sid, refs in links.items()}
+    saved = {
+        r.identity_id: r
+        for r in await db.scalars(
+            select(SeriesProviderObservation)
+            .where(
+                SeriesProviderObservation.identity_id.in_(
+                    [ref[0] for refs in links.values() for ref in refs.values()]
+                )
+            )
+            .execution_options(populate_existing=True)
+        )
+    }
+    for sid, claim in await db.execute(
+        select(Issue.series_id, IssueExternalIdentity)
         .join(Issue)
         .where(
-            Issue.series_id == series.id,
+            Issue.series_id.in_(numbers),
             IssueExternalIdentity.verification_state == State.VERIFIED,
         )
         .execution_options(populate_existing=True)
     ):
+        data = evidence[sid]
         data.claims.setdefault(claim.issue_id, {})[claim.identity_namespace] = claim
         if (
             claim.identity_namespace == Namespace.GCD
-            and Namespace.GCD in links
-            and reviewed_edition(claim, links[Namespace.GCD][1])
+            and Namespace.GCD in data.links
+            and reviewed_edition(claim, data.links[Namespace.GCD][1])
         ):
             data.reviewed.add(claim.issue_id)
-    if (
-        Namespace.LOCG not in links
-        and len(numbers) == 1
-        and any(Namespace.LOCG in c for c in data.claims.values())
-    ):
-        data.edition = await locg_editions.linked_edition(db, series.id)
-    if Namespace.COMICVINE in links:
-        await _comicvine(db, numbers, data, catalogs)
-    await _series(db, series, data, catalogs)
-    await _locg(db, series, numbers, data)
-    return data
+    for series in page:
+        data = evidence[series.id]
+        members = numbers[series.id]
+        if len(members) == 1 and series.issue_count == 1:
+            data.sole_issue_id = next(iter(members))
+        if (
+            Namespace.LOCG not in data.links
+            and len(members) == 1
+            and any(Namespace.LOCG in c for c in data.claims.values())
+        ):
+            data.edition = await locg_editions.linked_edition(db, series.id)
+        if Namespace.COMICVINE in data.links:
+            await _comicvine(db, members, data, catalogs)
+        await _series(db, series, data, catalogs, saved)
+        await _locg(db, series, members, data)
+    return evidence
 
 
 async def _printing_number_matches(

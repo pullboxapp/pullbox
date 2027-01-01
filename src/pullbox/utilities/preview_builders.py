@@ -52,6 +52,8 @@ from pullbox.utilities.schemas import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
+    from pullbox.core.naming_fields import NamingMetadata
+
 
 def build_convert_preview_response(
     body: ConvertPreviewRequest,
@@ -276,7 +278,6 @@ async def build_mass_rename_preview(
 
     naming_config = await _load_naming_config(session)
 
-    preview_items: list[MassRenamePreviewItem] = []
     plan = await RenamePlan.load(session, naming_config, folders=target == "folders")
 
     if target == "files":
@@ -313,119 +314,9 @@ async def build_mass_rename_preview(
             plan.templates(folders=False),
         )
 
-        for file_path in candidate_paths:
-            current_name = Path(file_path).name
-            library_file_match = files_by_path.get(file_path)
-            if library_file_match is None:
-                preview_items.append(
-                    MassRenamePreviewItem(
-                        file_path=file_path,
-                        current_name=current_name,
-                        proposed_name=current_name,
-                        actionable=False,
-                        status="unmatched",
-                        reason="No linked library metadata found for this file.",
-                    )
-                )
-                continue
-            if library_file_match.storage_mode == LibraryFileStorageMode.REFERENCED:
-                preview_items.append(
-                    MassRenamePreviewItem(
-                        file_path=file_path,
-                        current_name=current_name,
-                        proposed_name=current_name,
-                        actionable=False,
-                        status="blocked",
-                        reason="Referenced library files stay unchanged on disk.",
-                    )
-                )
-                continue
-            if library_file_match.issue is None:
-                preview_items.append(
-                    MassRenamePreviewItem(
-                        file_path=file_path,
-                        current_name=current_name,
-                        proposed_name=current_name,
-                        actionable=False,
-                        status="unmatched",
-                        reason="No linked library metadata found for this file.",
-                    )
-                )
-                continue
-            if library_file_match.issue.series is None:
-                preview_items.append(
-                    MassRenamePreviewItem(
-                        file_path=file_path,
-                        current_name=current_name,
-                        proposed_name=current_name,
-                        actionable=False,
-                        status="unmatched",
-                        reason="No linked library metadata found for this file.",
-                    )
-                )
-                continue
-
-            library_file = library_file_match
-            issue = library_file.issue
-            assert issue is not None
-            series = issue.series
-            assert series is not None
-            publication = saved_publication(library_file.naming_snapshot, issue.id)
-            effective_issue_type, data = for_copy(issue, contexts[issue.id], publication)
-            template_key = template_key_for_issue_type(effective_issue_type)
-            template_label = _TEMPLATE_LABELS[template_key]
-            diagnostics = NamingDiagnostics()
-            try:
-                if (library_file.naming_snapshot or {}).get(
-                    "publication"
-                ) is not None and publication is None:
-                    raise ValidationError(
-                        "The saved edition cannot be verified. Review the file before renaming."
-                    )
-                if isinstance(data.facts, PublicationRead) and data.facts.conflicts:
-                    disputed = ", ".join(k.replace("_", " ") for k in sorted(data.facts.conflicts))
-                    raise ValidationError(
-                        f"Review conflicting edition details before renaming: {disputed}."
-                    )
-                root, config = plan.policy(
-                    Path(file_path), library_file.library_root_id, folder=False
-                )
-                proposed_name = compute_target_filename(
-                    issue,
-                    series,
-                    Path(file_path),
-                    config,
-                    diagnostics=diagnostics,
-                    issue_type_override=effective_issue_type,
-                    publication=publication,
-                    metadata=data,
-                    original_path=(library_file.naming_snapshot or {}).get("source_path"),
-                )
-            except (OSError, ValueError, ValidationError) as exc:
-                blocked = _blocked_name(file_path, template_key)
-                if isinstance(exc, ValidationError):
-                    blocked.reason = exc.message
-                preview_items.append(blocked)
-                continue
-            row = MassRenamePreviewItem(
-                file_path=file_path,
-                current_name=current_name,
-                proposed_name=proposed_name,
-                template_key=template_key,
-                template_label=template_label,
-                template=config.get(template_key),
-                actionable=False,
-                status="blocked",
-            )
-            plan.evaluate(
-                row,
-                Path(file_path).with_name(proposed_name),
-                root,
-                diagnostics,
-                library_file.id,
-                folder=False,
-            )
-            preview_items.append(row)
+        preview_items = await asyncio.to_thread(
+            _preview_file_names, candidate_paths, files_by_path, contexts, plan
+        )
     else:
         series_query = (
             select(Series).options(joinedload(Series.publisher)).where(Series.path.is_not(None))
@@ -455,64 +346,9 @@ async def build_mass_rename_preview(
         candidate_paths = selected_paths or list(series_by_path)
 
         folder_contexts = await series_contexts(session, all_series, plan.templates(folders=True))
-        for folder_path in candidate_paths:
-            current_name = Path(folder_path).name or folder_path
-            series_match = series_by_path.get(folder_path)
-            if series_match is None:
-                preview_items.append(
-                    MassRenamePreviewItem(
-                        file_path=folder_path,
-                        current_name=current_name,
-                        proposed_name=current_name,
-                        template_key="series_folder_template",
-                        template_label="Folder Template",
-                        actionable=False,
-                        status="unmatched",
-                        reason="No linked series record found for this folder.",
-                    )
-                )
-                continue
-
-            diagnostics = NamingDiagnostics()
-            try:
-                root, config = plan.policy(
-                    Path(folder_path), series_match.library_root_id, folder=True
-                )
-                folder_data = folder_contexts.get(series_match.id)
-                if (
-                    folder_data
-                    and isinstance(folder_data.facts, PublicationRead)
-                    and folder_data.facts.conflicts
-                ):
-                    raise ValidationError(
-                        "Review conflicting edition details before renaming this folder."
-                    )
-                destination = Path(root.path) / build_series_relative_path(
-                    series_match,
-                    config,
-                    metadata=folder_data,
-                    diagnostics=diagnostics,
-                )
-            except (OSError, ValueError, ValidationError) as exc:
-                blocked = _blocked_name(folder_path, "series_folder_template")
-                if isinstance(exc, ValidationError):
-                    blocked.reason = exc.message
-                preview_items.append(blocked)
-                continue
-            row = MassRenamePreviewItem(
-                file_path=folder_path,
-                current_name=current_name,
-                proposed_name=destination.name,
-                template_key="series_folder_template",
-                template_label="Folder Template",
-                template=config.get("series_folder_template"),
-                actionable=False,
-                status="blocked",
-            )
-            plan.evaluate(row, destination, root, diagnostics, series_match.id, folder=True)
-            preview_items.append(row)
-
-    check_collisions(preview_items)
+        preview_items = await asyncio.to_thread(
+            _preview_folder_names, candidate_paths, series_by_path, folder_contexts, plan
+        )
 
     actionable_count = sum(1 for item in preview_items if item.actionable)
 
@@ -523,3 +359,190 @@ async def build_mass_rename_preview(
         actionable_count=actionable_count,
         items=preview_items,
     )
+
+
+def _preview_file_names(
+    candidate_paths: list[str],
+    files_by_path: dict[str, LibraryFile],
+    contexts: dict[int, NamingMetadata],
+    plan: RenamePlan,
+) -> list[MassRenamePreviewItem]:
+    preview_items: list[MassRenamePreviewItem] = []
+    for file_path in candidate_paths:
+        current_name = Path(file_path).name
+        library_file_match = files_by_path.get(file_path)
+        if library_file_match is None:
+            preview_items.append(
+                MassRenamePreviewItem(
+                    file_path=file_path,
+                    current_name=current_name,
+                    proposed_name=current_name,
+                    actionable=False,
+                    status="unmatched",
+                    reason="No linked library metadata found for this file.",
+                )
+            )
+            continue
+        if library_file_match.storage_mode == LibraryFileStorageMode.REFERENCED:
+            preview_items.append(
+                MassRenamePreviewItem(
+                    file_path=file_path,
+                    current_name=current_name,
+                    proposed_name=current_name,
+                    actionable=False,
+                    status="blocked",
+                    reason="Referenced library files stay unchanged on disk.",
+                )
+            )
+            continue
+        if library_file_match.issue is None:
+            preview_items.append(
+                MassRenamePreviewItem(
+                    file_path=file_path,
+                    current_name=current_name,
+                    proposed_name=current_name,
+                    actionable=False,
+                    status="unmatched",
+                    reason="No linked library metadata found for this file.",
+                )
+            )
+            continue
+        if library_file_match.issue.series is None:
+            preview_items.append(
+                MassRenamePreviewItem(
+                    file_path=file_path,
+                    current_name=current_name,
+                    proposed_name=current_name,
+                    actionable=False,
+                    status="unmatched",
+                    reason="No linked library metadata found for this file.",
+                )
+            )
+            continue
+
+        library_file = library_file_match
+        issue = library_file.issue
+        assert issue is not None
+        series = issue.series
+        assert series is not None
+        publication = saved_publication(library_file.naming_snapshot, issue.id)
+        effective_issue_type, data = for_copy(issue, contexts[issue.id], publication)
+        template_key = template_key_for_issue_type(effective_issue_type)
+        template_label = _TEMPLATE_LABELS[template_key]
+        diagnostics = NamingDiagnostics()
+        try:
+            if (library_file.naming_snapshot or {}).get(
+                "publication"
+            ) is not None and publication is None:
+                raise ValidationError(
+                    "The saved edition cannot be verified. Review the file before renaming."
+                )
+            if isinstance(data.facts, PublicationRead) and data.facts.conflicts:
+                disputed = ", ".join(k.replace("_", " ") for k in sorted(data.facts.conflicts))
+                raise ValidationError(
+                    f"Review conflicting edition details before renaming: {disputed}."
+                )
+            root, config = plan.policy(Path(file_path), library_file.library_root_id, folder=False)
+            proposed_name = compute_target_filename(
+                issue,
+                series,
+                Path(file_path),
+                config,
+                diagnostics=diagnostics,
+                issue_type_override=effective_issue_type,
+                publication=publication,
+                metadata=data,
+                original_path=(library_file.naming_snapshot or {}).get("source_path"),
+            )
+        except (OSError, ValueError, ValidationError) as exc:
+            blocked = _blocked_name(file_path, template_key)
+            if isinstance(exc, ValidationError):
+                blocked.reason = exc.message
+            preview_items.append(blocked)
+            continue
+        row = MassRenamePreviewItem(
+            file_path=file_path,
+            current_name=current_name,
+            proposed_name=proposed_name,
+            template_key=template_key,
+            template_label=template_label,
+            template=config.get(template_key),
+            actionable=False,
+            status="blocked",
+        )
+        plan.evaluate(
+            row,
+            Path(file_path).with_name(proposed_name),
+            root,
+            diagnostics,
+            library_file.id,
+            folder=False,
+        )
+        preview_items.append(row)
+    check_collisions(preview_items)
+    return preview_items
+
+
+def _preview_folder_names(
+    candidate_paths: list[str],
+    series_by_path: dict[str, Series],
+    folder_contexts: dict[int, NamingMetadata],
+    plan: RenamePlan,
+) -> list[MassRenamePreviewItem]:
+    preview_items: list[MassRenamePreviewItem] = []
+    for folder_path in candidate_paths:
+        current_name = Path(folder_path).name or folder_path
+        series_match = series_by_path.get(folder_path)
+        if series_match is None:
+            preview_items.append(
+                MassRenamePreviewItem(
+                    file_path=folder_path,
+                    current_name=current_name,
+                    proposed_name=current_name,
+                    template_key="series_folder_template",
+                    template_label="Folder Template",
+                    actionable=False,
+                    status="unmatched",
+                    reason="No linked series record found for this folder.",
+                )
+            )
+            continue
+
+        diagnostics = NamingDiagnostics()
+        try:
+            root, config = plan.policy(Path(folder_path), series_match.library_root_id, folder=True)
+            folder_data = folder_contexts.get(series_match.id)
+            if (
+                folder_data
+                and isinstance(folder_data.facts, PublicationRead)
+                and folder_data.facts.conflicts
+            ):
+                raise ValidationError(
+                    "Review conflicting edition details before renaming this folder."
+                )
+            destination = Path(root.path) / build_series_relative_path(
+                series_match,
+                config,
+                metadata=folder_data,
+                diagnostics=diagnostics,
+            )
+        except (OSError, ValueError, ValidationError) as exc:
+            blocked = _blocked_name(folder_path, "series_folder_template")
+            if isinstance(exc, ValidationError):
+                blocked.reason = exc.message
+            preview_items.append(blocked)
+            continue
+        row = MassRenamePreviewItem(
+            file_path=folder_path,
+            current_name=current_name,
+            proposed_name=destination.name,
+            template_key="series_folder_template",
+            template_label="Folder Template",
+            template=config.get("series_folder_template"),
+            actionable=False,
+            status="blocked",
+        )
+        plan.evaluate(row, destination, root, diagnostics, series_match.id, folder=True)
+        preview_items.append(row)
+    check_collisions(preview_items)
+    return preview_items

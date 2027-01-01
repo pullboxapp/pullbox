@@ -14,6 +14,29 @@ pytest_plugins = ["conftest_security"]
 URL = "/utilities/reconcile-metadata"
 
 
+async def test_reconcile_landing_and_other_previews_do_not_scan_publishers(
+    authenticated_client, monkeypatch
+):
+    from pullbox.ui import utilities_routes as routes
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("Unrequested library scan")
+
+    for service in (
+        routes.publisher_reconciliation,
+        routes.publisher_relationships,
+        routes.imprint_reconciliation,
+    ):
+        monkeypatch.setattr(service, "preview", unexpected)
+    for params in ({"preview": "languages"}, {"publication_page": 1}):
+        assert (await authenticated_client.get(URL, params=params)).status_code == 200
+    monkeypatch.setattr(routes.language_reconciliation, "preview", unexpected)
+    page = await authenticated_client.get(URL)
+    assert page.status_code == 200
+    assert "Preview publishers and imprints" in page.text
+    assert "Preview series languages" in page.text
+
+
 async def test_shared_locked_publisher_separate_confirmation(authenticated_client, sec_db):
     async with sec_db.begin() as db:
         source = Publisher(name="Image")
@@ -22,7 +45,7 @@ async def test_shared_locked_publisher_separate_confirmation(authenticated_clien
         await entry(db, source, "Protected <title>", locked=True)
         await entry(db, source, "Shared arc", arc=True)
         key = f"rename:{source.id}"
-    page = await authenticated_client.get(URL)
+    page = await authenticated_client.get(URL, params={"preview": "publishers"})
     assert "Standardize Image to Image Comics?" in page.text
     assert "Protected &lt;title&gt;" in page.text
     assert "1 series and 1 Story Arc" in page.text
@@ -61,7 +84,7 @@ async def test_held_imprints_are_read_only_and_link_to_explicit_records(
         db.add(issue)
         await db.flush()
         sid, iid = series.id, issue.id
-    page = await authenticated_client.get(URL)
+    page = await authenticated_client.get(URL, params={"preview": "publishers"})
     assert page.status_code == 200
     assert 'id="imprint-preview"' in page.text
     panel = page.text.split('id="imprint-preview"', 1)[1].split("</section>", 1)[0]
@@ -86,7 +109,7 @@ async def test_imprint_action_requires_its_own_preview_and_csrf(authenticated_cl
         await db.flush()
         await imprint_snapshot(db, series, label.name)
         sid, original = series.id, label.id
-    page = await authenticated_client.get(URL)
+    page = await authenticated_client.get(URL, params={"preview": "publishers"})
     action = URL + "/imprints"
     form = re.search(rf'<form method="post" action="{action}".*?</form>', page.text, re.S)
     assert form and "Apply selected imprints" in form.group()
@@ -148,7 +171,7 @@ async def test_relationship_preview_is_outside_the_publisher_form(
         )
 
     monkeypatch.setattr(relationships, "preview", preview)
-    page = await authenticated_client.get(URL)
+    page = await authenticated_client.get(URL, params={"preview": "publishers"})
     assert page.status_code == 200
     assert "Publisher relationships" in page.text
     assert "One &lt;two&gt;" in page.text and "Check this label." in page.text
@@ -196,7 +219,7 @@ async def test_preview_apply_and_stale_selection(authenticated_client, sec_db):
         series = await entry(db, source, "Ready Series")
         await entry(db, source, "Locked Arc", arc=True, locked=True)
         sid, old, new = series.id, source.id, target.id
-    page = await authenticated_client.get(URL)
+    page = await authenticated_client.get(URL, params={"preview": "publishers"})
     assert page.status_code == 200
     assert "Ready Series" in page.text and "Locked Arc" in page.text
     assert "Publisher is locked" in page.text

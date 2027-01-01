@@ -58,7 +58,7 @@ async def test_language_reconciliation_requires_verified_unlocked_selection(
                 )
                 await save_metadata_baselines(db, [MetadataBaselineWrite(row.id, snapshot)])
 
-    preview = await authenticated_client.get(URL)
+    preview = await authenticated_client.get(URL, params={"preview": "languages"})
     action = URL + "/languages"
     form = re.search(rf'<form method="post" action="{action}".*?</form>', preview.text, re.S)
     assert form and "en - English" in form.group() and "fr - French" in form.group()
