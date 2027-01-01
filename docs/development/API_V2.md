@@ -121,6 +121,99 @@ A successful PATCH returns the updated detail. On 409, read the record again
 and review the conflict before resubmitting. Do not blindly replay edits with
 a new revision. Unknown fields and invalid values return 422.
 
+## Structured issue editing
+
+GET `/issues/{issue_id}/metadata-editor` with `read` for saved values, inherited
+values, protection, allowed options and available relationship assignments.
+PATCH that same path with `read` and `metadata:write`. Use this editor's
+`revision` as `library_revision`, not a provider ID or a file revision.
+Send an explicit `protect` boolean on each edit. For example:
+
+```json
+{
+  "library_revision": "<editor revision>",
+  "edits": {
+    "credits": {
+      "source": "custom",
+      "value": "Alex Ink | writer",
+      "protect": true,
+      "billing": {"revision": "<creator_options revision>", "profiles": {"Alex Ink": 42}}
+    }
+  }
+}
+```
+
+Use the actual profile IDs and revision from the editor options. Use `cast`
+for characters and `subjects` for teams, locations and universes. Assignments
+affect this issue, not the shared profile. A changed revision requires review.
+This path does not import file values or write files.
+
+## Comparing provider values
+
+GET `/issues/{issue_id}/provider-values` or `/series/{series_id}/provider-values`
+with `read` for saved and local evidence, without live requests. POST the same
+path with `{}`, `read` and `metadata:write` for an explicit cache-first fetch.
+Configured sources, availability and request limits still apply. Fetching is
+not acceptance. Linking and unlinking providers are separate operations and
+are not exposed here.
+
+To select a verified field, use the current revision and a `set` decision on
+the Series or Issue detail PATCH. Copy the returned value and include
+`"selection": {"source": "<source>", "proof": "<proofs for this field>"}`.
+Use the corresponding structured rows, resource IDs or rating count when
+required by the field's schema. The editor verifies the source and value.
+Do not reuse the proof for a different field or record.
+
+## Background metadata jobs
+
+All operations below require both `read` and `metadata:write`, **including
+polling**. Use the same user and scoped key throughout. Synchronize apply
+and control additionally require `library:write`. Other keys and browser
+jobs are not accessible by run ID.
+
+POST `/metadata/{workflow}/preview` to queue a preview. HTTP 202 returns
+a job receipt, not a completed change. GET `/metadata/{workflow}/{run_id}`
+with the receipt's `id` for progress and results. Results use one-based
+`page` and optional `result` (default `all`), with `page_size`, `total` and
+`has_more`. Review the results before using a `confirmation`. Confirmations
+expire after 15 minutes. Reload and review changed evidence on 409.
+
+| Workflow | Preview input | Separate decision |
+| --- | --- | --- |
+| `refresh` | Choose one of `series_id`, `publisher_id` or `whole_library: true`. A series may include up to 100 distinct `issue_ids`. | POST `/metadata/refresh/{run_id}/apply` with `confirmation`. This accepts the **whole reviewed proposal set**, not just the visible page, into the library only. |
+| `reconcile` | Supply a `query`, `{}` for all records, or `refresh_run` for a completed Refresh **apply** job. | POST `/metadata/reconcile/{run_id}/resolve` with `confirmation`, `page`, `result` and `selected` choice codes from one issue. This saves library decisions only. |
+| `synchronize` | Use a query, all records, a Refresh apply ID in `refresh_run` or a reviewed `reconcile_run`. Set `destination` to `comics`, `series` or `both` (default). | POST `/metadata/synchronize/{run_id}/apply` with an explicit selection from the signed page. Only approved targets are queued. |
+
+Refresh defaults to `mode: "missing"` and `catalog: "local_cached"`. Use
+`mode: "managed"` to include eligible existing fields. Set `owned_only` or
+`groups` to narrow the preview. Only selected issues can request an explicit
+`online_source` with the default catalog. Refresh returns 25 rows per page;
+Reconcile and Synchronize return 10 and support `ready`, `review` and `applied`
+filters. Repeat the exact page and filter when confirming a page selection.
+
+Example Synchronize approval:
+
+```json
+{
+  "page": 1,
+  "result": "ready",
+  "confirmation": "<confirmation from this preview page>",
+  "confirm_write": true,
+  "issue_ids": [123],
+  "series_ids": [45]
+}
+```
+
+An issue selects its ComicInfo.xml and MetronInfo.xml pair. A series selects
+series.json only. Omit either list to leave those files alone. This manual
+approval does not change automatic synchronization settings. Poll the write
+job for progress and the original preview for per-target outcomes. A changed
+file can still require review after approval.
+
+POST `/metadata/{workflow}/{run_id}/control` with `{"action":"pause"}`,
+`{"action":"resume"}` or `{"action":"cancel"}` when allowed by the job state.
+Cancellation does not undo completed changes.
+
 ## Shared contracts
 
 - Register public operations before building the integration contract. Use
@@ -130,7 +223,7 @@ a new revision. Unknown fields and invalid values return 422.
 - Use strict input models that reject unrecognized fields. Do not silently
   discard edits. Use shared library services and the metadata data contract;
   do not reimplement provider priority or treat raw evidence as accepted data.
-- Use `Page` for lists: `limit` defaults to 50 (1 to 200), `offset` defaults
+- Use `Page` for catalog lists: `limit` defaults to 50 (1 to 200), `offset` defaults
   to 0. Return `items`, `total`, `limit`, `offset` and `has_more`.
 - Errors use `{"error":{"code":"...","message":"..."}}`. Use the HTTP status
   and code, not message text. An invalid key returns 401, insufficient grants

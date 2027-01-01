@@ -18,6 +18,7 @@ from pullbox.models import Issue, StoryArc
 from pullbox.models.story_arc import StoryArcLifecycle
 from pullbox.schemas.api_catalog import ArcDetail, IssueDetail, SeriesDetail
 from pullbox.schemas.issue_metadata_editor import IssueMetadataEditorReview
+from pullbox.schemas.metadata_sources import EditorSelection
 from pullbox.schemas.series_metadata_editor import SeriesMetadataEditorReview
 from pullbox.schemas.story_arc_editor import ArcEditorField, ArcEditorPatch
 from pullbox.services.api_catalog import require_record
@@ -149,14 +150,28 @@ class Decision(Input):
         return value
 
 
+def is_provider_choice(selection: EditorSelection) -> bool:
+    return selection.source not in {"series.json", "ComicInfo.xml", "MetronInfo.xml"}
+
+
+class ProviderDecision(Decision):
+    selection: EditorSelection | None = None
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> Self:
+        if self.selection and (self.action != "set" or not is_provider_choice(self.selection)):
+            raise ValueError("Only set can select a verified provider value.")
+        return self
+
+
 class SeriesPatch(Input):
     expected_revision: Revision
-    edits: dict[SeriesField, Decision] = Field(min_length=1)
+    edits: dict[SeriesField, ProviderDecision] = Field(min_length=1)
 
 
 class IssuePatch(Input):
     expected_revision: Revision
-    edits: dict[IssueField, Decision] = Field(min_length=1)
+    edits: dict[IssueField, ProviderDecision] = Field(min_length=1)
 
 
 class ArcPatch(Input):
@@ -196,6 +211,7 @@ async def edit_series(
                     field: {
                         "action": edit.action,
                         "value": edit.editor_value(field),
+                        "selection": edit.selection,
                         "protect_from_refresh": None if edit.action == "reset" else edit.protected,
                     }
                     for field, edit in body.edits.items()
@@ -230,6 +246,7 @@ async def edit_issue(session: DbSession, issue_id: RecordId, body: IssuePatch) -
                         "source": "custom" if edit.action == "set" else edit.action,
                         "protect": edit.protected,
                         "value": edit.editor_value(field),
+                        "selection": edit.selection,
                     }
                     for field, edit in body.edits.items()
                 },
