@@ -500,7 +500,8 @@ def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seed
             }
         ),
     )
-    result = {"outcomes": [], "file_sync": "review"}
+    reason = "ComicInfo.xml: Review Title in Edit metadata. The file was not changed."
+    result = {"outcomes": [], "file_sync": "review", "file_sync_reason": reason}
     page.route("**/api/v1/issues/1/refresh-metadata", lambda route: route.fulfill(json=result))
     page.goto(f"{seeded_server}/issues/1")
     card = page.get_by_test_id("issue-metadata-links")
@@ -513,6 +514,7 @@ def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seed
     page.clock.fast_forward(5100)
     expect(confirmation).to_be_hidden(timeout=1000)
     expect(review).to_be_visible()
+    expect(card.get_by_text(reason, exact=True)).to_be_visible()
     review.click(timeout=4000)
     editor = page.get_by_role("dialog", name="Edit issue metadata", exact=True)
     expect(editor).to_be_visible()
@@ -521,6 +523,7 @@ def test_refresh_only_offers_review_for_an_existing_difference(authed_page, seed
     refresh.click()
     expect(card.get_by_text("Issue metadata refreshed.", exact=True)).to_be_visible()
     expect(review).to_be_hidden()
+    expect(card.get_by_text(reason, exact=True)).to_be_hidden()
     expect(card.get_by_text("The comic file is already up to date.", exact=False)).to_be_hidden()
     result["notices"] = ["Check the provider link."]
     refresh.click()

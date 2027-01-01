@@ -97,6 +97,7 @@ class IssueRefreshRead(BaseModel):
     file_sync: Literal["queued", "review", "current"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    file_sync_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
     issue_id: int
     outcomes: list[SourceOutcome]
     notices: list[str] = Field(default_factory=list)

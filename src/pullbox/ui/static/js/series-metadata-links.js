@@ -608,7 +608,7 @@ function metadataEntityLinks(kind, localId) {
     locgPage: 0, candidate: null, searched: false, resultSource: "", editionMatch: null,
     gcdApiAvailable: false,
     generation: 0, disposed: false, linking: false, refreshingIssue: false, syncReview: false,
-    numberConflict: false,
+    syncReviewReason: "", numberConflict: false,
     canRefresh: false, syncing: false,
     init: async function () {
       await this.load();
@@ -1073,6 +1073,7 @@ function metadataEntityLinks(kind, localId) {
             "Issue metadata refreshed. Your edits, reading progress and files were preserved.");
         }
         this.syncReview = result.file_sync === "review";
+        this.syncReviewReason = this.syncReview ? (result.file_sync_reason || "") : "";
         if (result.file_sync) {
           window.dispatchEvent(new CustomEvent("issue-sync-result", {detail:{id:localId, state:result.file_sync}}));
         }

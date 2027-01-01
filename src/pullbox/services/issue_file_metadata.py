@@ -513,7 +513,9 @@ class PreparedFileMetadata:
     arc_projection: ArcProjection | None = None
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
-    verified_id_additions_only: bool = False
+    verified_id_fields: frozenset[str] = frozenset()
+    verified_story_fields: frozenset[str] = frozenset()
+    verified_spacing_fields: frozenset[str] = frozenset()
     verified_reference_fields: frozenset[str] = frozenset()
     managed_replacements: frozenset[str] = frozenset()
 
@@ -971,12 +973,19 @@ async def prepare_file_metadata(
                     )
                     if file_credits:
                         repairs = repairs | {"issue.credits"}
-        # A credit conflict can hide a title correction until the preview is rebuilt.
+        # A credit or publisher conflict can hide a title correction until the preview is rebuilt.
         # Publisher aliases must see the same verified title as the final render.
         if not title_selected and (
             title_conflict
             or additions
             or file_credits
+            or (
+                automatic_pair
+                and archive is not None
+                and not files.metroninfo.entry_count
+                and archive.comicinfo.series.title != binding.metadata.series.values.title
+                and identified_comicinfo(binding.metadata, archive, prepared.issue)
+            )
             or any(c.before and c.field in TITLE_PATHS for c in prepared.preview.changes)
         ):
             verified_title, from_import = await inspect_title(session, target, files)
@@ -1639,39 +1648,41 @@ def _only_requested_changes(
     return xml_changes_match(requested, changes)
 
 
+def xml_issue_field(change: FileMetadataChange, *, story_titles: bool = True) -> str | None:
+    field = _EDITOR_XML_PATHS.get(change.field)
+    if story_titles and re.fullmatch(r"MetronInfo/Stories\[1\]/Story\[\d+\]", change.field):
+        return "story_titles"
+    if re.fullmatch(r"MetronInfo/Arcs\[1\]/Arc\[\d+\]/(?:Name|Number)\[1\]", change.field):
+        return "story_arcs"
+    if re.fullmatch(r"MetronInfo/Genres\[1\]/Genre\[\d+\]", change.field):
+        return "genres"
+    if re.fullmatch(r"MetronInfo/Tags\[1\]/Tag\[\d+\]", change.field):
+        return "tags"
+    if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
+        return "characters"
+    if re.fullmatch(r"MetronInfo/Teams\[1\]/Team\[\d+\]", change.field):
+        return "teams"
+    if re.fullmatch(r"MetronInfo/Locations\[1\]/Location\[\d+\]", change.field):
+        return "locations"
+    if re.fullmatch(
+        r"MetronInfo/Universes\[1\]/Universe\[\d+\]/(?:Name|Designation)\[1\]", change.field
+    ):
+        return "universes"
+    if re.fullmatch(r"MetronInfo/Prices\[1\]/Price\[\d+\](?:/@country)?", change.field):
+        return "prices"
+    if re.fullmatch(
+        r"MetronInfo/Credits\[1\]/Credit\[\d+\]/(?:Creator\[1\]|Roles\[1\]/Role\[\d+\])",
+        change.field,
+    ):
+        return "credits"
+    return field
+
+
 def xml_changes_match(requested: set[str], changes: list[FileMetadataChange]) -> bool:
-    for change in changes:
-        field = _EDITOR_XML_PATHS.get(change.field)
-        if "story_titles" in requested and re.fullmatch(
-            r"MetronInfo/Stories\[1\]/Story\[\d+\]", change.field
-        ):
-            field = "story_titles"
-        if re.fullmatch(r"MetronInfo/Arcs\[1\]/Arc\[\d+\]/(?:Name|Number)\[1\]", change.field):
-            field = "story_arcs"
-        if re.fullmatch(r"MetronInfo/Genres\[1\]/Genre\[\d+\]", change.field):
-            field = "genres"
-        if re.fullmatch(r"MetronInfo/Tags\[1\]/Tag\[\d+\]", change.field):
-            field = "tags"
-        if re.fullmatch(r"MetronInfo/Characters\[1\]/Character\[\d+\]", change.field):
-            field = "characters"
-        if re.fullmatch(r"MetronInfo/Teams\[1\]/Team\[\d+\]", change.field):
-            field = "teams"
-        if re.fullmatch(r"MetronInfo/Locations\[1\]/Location\[\d+\]", change.field):
-            field = "locations"
-        if re.fullmatch(
-            r"MetronInfo/Universes\[1\]/Universe\[\d+\]/(?:Name|Designation)\[1\]", change.field
-        ):
-            field = "universes"
-        if re.fullmatch(r"MetronInfo/Prices\[1\]/Price\[\d+\](?:/@country)?", change.field):
-            field = "prices"
-        if re.fullmatch(
-            r"MetronInfo/Credits\[1\]/Credit\[\d+\]/(?:Creator\[1\]|Roles\[1\]/Role\[\d+\])",
-            change.field,
-        ):
-            field = "credits"
-        if not field or field not in requested:
-            return False
-    return True
+    return all(
+        xml_issue_field(change, story_titles="story_titles" in requested) in requested
+        for change in changes
+    )
 
 
 def equivalent_comicinfo_alias_changes(old: dict[str, str], new: dict[str, str]) -> frozenset[str]:
@@ -1792,14 +1803,60 @@ def _verified_story_fill(
     return frozenset(f"MetronInfo/Stories[1]/Story[{i}]" for i in range(1, len(titles) + 1))
 
 
+def _verified_list_spacing(
+    state: SeriesRefreshState,
+    archive: ArchiveMetadataReconciliation,
+    issue: MetadataSnapshot,
+    changes: list[FileMetadataChange],
+    metron: dict[str, str],
+) -> frozenset[str]:
+    """A missing Metron document may mirror a plain, unambiguous ComicInfo list."""
+    if archive.files.metroninfo.entry_count or not identified_comicinfo(state, archive, issue):
+        return frozenset()
+    member = state.issues[0]
+    verified = set()
+    for tag in ("Characters", "Teams"):
+        field = tag.lower()
+        path = f"ComicInfo/{tag}[1]"
+        change = next((c for c in changes if c.field == path), None)
+        if (
+            not change
+            or not change.before
+            or not change.after
+            or max(len(change.before), len(change.after)) >= 500
+            or '"' in change.before
+            or field in member.overrides
+            or (
+                member.baseline
+                and any(o.field == field and o.user_override for o in member.baseline.origins)
+            )
+        ):
+            continue
+        names = tuple(part.strip(" ") for part in change.before.split(","))
+        if (
+            not all(names)
+            or len({name.casefold() for name in names}) != len(names)
+            or ", ".join(names) != change.after
+            or getattr(member.values, field) not in (None, names)
+            or getattr(issue.values, field) not in (None, names)
+        ):
+            continue
+        prefix = f"MetronInfo/{tag}[1]/{tag[:-1]}["
+        if {k: v for k, v in metron.items() if k.startswith(prefix)} == {
+            f"{prefix}{i}]": name for i, name in enumerate(names, 1)
+        }:
+            verified.add(path)
+    return frozenset(verified)
+
+
 def _only_verified_id_additions(
     mi: ET.Element, verified: tuple[ExternalIdentityRef, ...], changes: list[FileMetadataChange]
 ) -> bool:
-    """Prove the entire diff appends missing issue IDs to an already identified comic."""
+    """Prove the complete IDS group only appends missing IDs to an identified comic."""
     if not changes or any(c.document != "MetronInfo.xml" or c.before is not None for c in changes):
         return False
     existing = mi.findall("IDS/ID")
-    if not any(node.get("primary") == "true" for node in existing):
+    if [n.get("primary") for n in existing if n.get("primary") in {"true", "1"}] != ["true"]:
         return False
     verified = archive_issue_identities(verified)
     missing = {_SOURCES[ref.namespace]: ref.external_id for ref in verified}
@@ -2037,6 +2094,16 @@ def resolve_metadata_pair(
             if rating_state == "fill":
                 corrections = corrections | {"issue.content_rating"}
             elif rating_state == "conflict":
+                sync_conflicts.add("age_rating")
+            elif (
+                automatic_pair
+                and binding is not None
+                and not saved_issue.values.content_rating.file_rating
+                and not roots[0].findtext("AgeRating")
+                and (threshold := roots[1].findtext("AgeRating"))
+                and not paired_rating(None, threshold, issue.values.age_rating)
+            ):
+                # A publisher label cannot approve a Metron-only threshold.
                 sync_conflicts.add("age_rating")
         lists = managed_list_sync_states(*roots, saved_issue.values, saved_issue.baseline)
         for name, status in lists.items():
@@ -2322,6 +2389,12 @@ def _prepare(
         and not measured_page_change(c, files.file_page_count)
     ]
     saved_issue = binding.metadata.issues[0]
+    id_changes = [c for c in other_changes if c.field.startswith("MetronInfo/IDS[")]
+    verified_ids: frozenset[str] = frozenset()
+    if automatic_pair and _only_verified_id_additions(
+        pair.metron_root, saved_issue.identities, id_changes
+    ):
+        verified_ids = frozenset(c.field for c in id_changes)
     replacing_protected_rating = (
         effective
         and "age_rating" in effective.edits
@@ -2438,9 +2511,12 @@ def _prepare(
         comicinfo_corrections=corrections,
         equivalent_alias_changes=equivalent_alias_changes,
         verified_reference_fields=verified_urls,
-        verified_id_additions_only=automatic_pair
-        and _only_verified_id_additions(
-            pair.metron_root, binding.metadata.issues[0].identities, other_changes
+        verified_id_fields=verified_ids,
+        verified_story_fields=verified_stories,
+        verified_spacing_fields=(
+            _verified_list_spacing(binding.metadata, archive, issue, changes, mi_values)
+            if automatic_pair and not converts
+            else frozenset()
         ),
     )
 

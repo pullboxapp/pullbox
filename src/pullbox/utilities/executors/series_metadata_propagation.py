@@ -91,7 +91,7 @@ async def _log_sync_attention(
         reason = f"{reason} Expanded: {size:,} bytes. Limit: {context['limit']:,} bytes."
     elif result.after_state.get("changes"):
         code = "existing_value_differs"
-        fields = [change["field"] for change in result.after_state["changes"]]
+        fields = fields or [change["field"] for change in result.after_state["changes"]]
     else:
         code = result.after_state.get("outcome", "metadata_review")
     size_details = {}
@@ -229,8 +229,9 @@ async def _project(
         from pullbox.core.file_safety import get_archive_size_limit_bytes
         from pullbox.services.metadata_sync import (
             _expected,
+            change_review,
             enabled,
-            pair_review_reason,
+            pair_review,
             safe_sync_correction,
         )
         from pullbox.services.metadata_sync_identity import verify_embedded_issue
@@ -338,14 +339,14 @@ async def _project(
                 return ProcessedItem(
                     item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
                 )
-            if pair and (reason := pair_review_reason(prepared)):
+            if pair and (review := pair_review(prepared)):
                 return ProcessedItem(
                     item_data["id"],
                     ItemResult.FAILED,
-                    error_message=reason,
+                    error_message=review.reason,
                     after_state={
                         "file_name": prepared.preview.file_name,
-                        "fields": [conflict.key for conflict in prepared.preview.conflicts],
+                        "fields": list(review.fields),
                     },
                 )
             changes = prepared.preview.changes
@@ -370,32 +371,36 @@ async def _project(
                     item_data["id"], ItemResult.COMPLETED, after_state={"outcome": "current"}
                 )
             expected = _expected(prepared.target.binding.metadata.series.values)
-            if not pair and any(
-                (
-                    plan.refresh_paths is not None
-                    and change.field not in plan.refresh_paths
-                    and not (
-                        change.before is None
-                        and change.after is not None
-                        and expected.get(change.field) == change.after
+            blocked = [
+                change
+                for change in changes
+                if not pair
+                and not safe_sync_correction(prepared, change)
+                and (
+                    (
+                        plan.refresh_paths is not None
+                        and change.field not in plan.refresh_paths
+                        and not (
+                            change.before is None
+                            and change.after is not None
+                            and expected.get(change.field) == change.after
+                        )
+                    )
+                    or (
+                        change.before is not None
+                        and plan.previous_xml.get(change.field) != change.before
                     )
                 )
-                or (
-                    change.before is not None
-                    and plan.previous_xml.get(change.field) != change.before
-                )
-                for change in changes
-                if not safe_sync_correction(prepared, change)
-            ):
+            ]
+            if blocked:
+                review = change_review(blocked)
                 return ProcessedItem(
                     item_data["id"],
                     ItemResult.FAILED,
-                    error_message=(
-                        "The comic contains a different value. "
-                        "Review the file changes before replacing it."
-                    ),
+                    error_message=review.reason,
                     after_state={
                         "file_name": prepared.preview.file_name,
+                        "fields": list(review.fields),
                         "changes": [row.model_dump() for row in changes],
                     },
                 )

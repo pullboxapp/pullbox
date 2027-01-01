@@ -12,7 +12,11 @@ from pullbox.schemas.issue_metadata_editor import ManagedIssueReview
 from pullbox.services.issue_file_metadata import prepare_file_metadata
 from pullbox.services.issue_library_editor import issue_editor_state, save_issue_library
 from pullbox.services.issue_metadata_editor import issue_library_revision
-from pullbox.services.metadata_sync import inspect_issue_sync, queue_issue_refresh
+from pullbox.services.metadata_sync import (
+    inspect_issue_sync,
+    pair_review_reason,
+    queue_issue_refresh,
+)
 from tests.api.test_automatic_metadata_sync import refresh as refresh
 from tests.api.test_automatic_metadata_sync import refresh_issue as refresh_issue
 from tests.api.test_automatic_metadata_sync import seed_languages
@@ -167,7 +171,8 @@ async def test_verified_id_does_not_authorize_extending_an_existing_story_list(
         async with sec_db() as db:
             pair = await prepare_file_metadata(db, iid, automatic_pair=True)
             assert "story_titles" in pair.managed_replacements
-            assert not pair.verified_id_additions_only
+            assert pair.verified_id_fields
+            assert "Story titles" in pair_review_reason(pair)
         assert await refresh_issue(iid) == "review"
         assert path.read_bytes() == before
 

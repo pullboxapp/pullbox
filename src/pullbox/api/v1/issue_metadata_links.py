@@ -280,6 +280,7 @@ async def refresh(
     settings: Settings,
 ) -> IssueRefreshRead:
     from pullbox.services.metadata_sync import (
+        SyncReview,
         inspect_after_identity_review,
         inspect_issue_sync,
         queue_issue_refresh,
@@ -313,7 +314,12 @@ async def refresh(
                 if before is None:
                     return result.model_copy(update={"file_sync": "review"})
             manager = _get_manager()
-            status = await queue_issue_refresh(session, manager, username, issue_id, before)
+            outcome = await queue_issue_refresh(session, manager, username, issue_id, before)
+            if isinstance(outcome, SyncReview):
+                return result.model_copy(
+                    update={"file_sync": "review", "file_sync_reason": outcome.reason}
+                )
+            status = outcome
             if status == "queued":
                 _schedule_dispatch(manager)
         except (ValueError, OSError, ValidationError):

@@ -192,7 +192,7 @@ async def test_identified_credit_projection_preserves_editor_billing(sec_db, tmp
             opened = await inspect_issue_sync(db, iid)
         assert path.read_bytes() == before
         if case == "extra_id":
-            assert auto.preview.credit_additions and pair_review_reason(auto)
+            assert auto.preview.credit_additions and "Creator credits" in pair_review_reason(auto)
             return
         if case not in {"single", "empty", "unknown_role"}:
             assert pair_review_reason(auto)
@@ -449,7 +449,7 @@ async def test_additions_require_last_write_and_exact_retained_roles(sec_db, tmp
             assert auto.preview.ready and auto.issue.values.credits == ADDITIONS
             assert path.read_bytes() == before
             if case == "extra_id":
-                assert pair_review_reason(auto)
+                assert "Creator credits" in pair_review_reason(auto)
                 return
             assert not pair_review_reason(auto), auto.preview.changes
             editor = None

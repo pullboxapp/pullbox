@@ -1,6 +1,7 @@
 """Opt-in synchronization of managed files after an interactive library change."""
 
 import re
+from dataclasses import dataclass
 from typing import Literal, get_args
 from uuid import uuid4
 
@@ -37,6 +38,7 @@ from pullbox.services.issue_file_metadata import (
     measured_page_change,
     prepare_file_metadata,
     xml_changes_match,
+    xml_issue_field,
 )
 from pullbox.services.issue_file_metadata_review import PUBLISHER_PATHS
 from pullbox.services.issue_library_editor import issue_editor_state
@@ -261,6 +263,18 @@ def _verified_file_projection(prepared: PreparedFileMetadata, change: FileMetada
 
 
 def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataChange) -> bool:
+    if (
+        change.field in prepared.verified_id_fields
+        or change.field in prepared.verified_spacing_fields
+    ):
+        return True
+    if prepared.verified_id_fields:
+        # A newly linked provider cannot also revise billing or an established roster.
+        field = xml_issue_field(change)
+        if field == "credits" or field in prepared.managed_replacements:
+            return False
+        if field == "story_titles":
+            return change.field in prepared.verified_story_fields
     if change.field in {"ComicInfo/Number[1]", "MetronInfo/Number[1]"}:
         number = prepared.target.binding.metadata.issues[0].values.issue_number_text
         return bool(
@@ -432,16 +446,95 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
     )
 
 
-def pair_review_reason(
+@dataclass(frozen=True)
+class SyncReview:
+    reason: str
+    fields: tuple[str, ...] = ()
+
+
+def _sync_key(change: FileMetadataChange) -> str:
+    # Use known keys only. An unrecognized XML tag is not safe diagnostic text.
+    if field := xml_issue_field(change):
+        return f"issue.{field}"
+    if change.field in TITLE_PATHS:
+        return "series.title"
+    if change.field in PUBLISHER_PATHS:
+        return "series.publisher"
+    if change.field in COUNT_PATHS:
+        return "series.issue_count"
+    if change.field in FORMAT_PATHS:
+        return "series.series_type"
+    if change.field.startswith("MetronInfo/IDS["):
+        return "issue.provider_ids"
+    if change.field.startswith("MetronInfo/Series[1]/AlternativeNames["):
+        return "series.publication_titles"
+    return {
+        "ComicInfo/LanguageISO[1]": "series.language",
+        "MetronInfo/Series[1]/@id": "series.provider_id",
+        "MetronInfo/Series[1]/@lang": "series.language",
+        "MetronInfo/Series[1]/SortName[1]": "series.sort_title",
+        "MetronInfo/Series[1]/StartYear[1]": "series.year_start",
+        "ComicInfo/Volume[1]": "series.volume",
+        "MetronInfo/Series[1]/Volume[1]": "series.volume",
+        "MetronInfo/Series[1]/VolumeCount[1]": "series.volume_count",
+        "ComicInfo/Number[1]": "issue.issue_number",
+        "MetronInfo/Number[1]": "issue.issue_number",
+    }.get(change.field, "xml.metadata")
+
+
+def _review_label(key: str) -> str:
+    return {
+        "issue.description": "Summary",
+        "issue.credits": "Creator credits",
+        "issue.prices": "Cover prices",
+        "issue.age_rating": "Content rating",
+        "issue.provider_ids": "Issue provider IDs",
+        "series.provider_id": "Series provider ID",
+        "series.title": "Series title",
+        "series.series_type": "Publication format",
+        "series.year_start": "Start year",
+        "series.volume_count": "Total volumes",
+        "series.publication_titles": "Alternate publication titles",
+        "xml.metadata": "Other embedded metadata",
+    }.get(key, key.partition(".")[2].replace("_", " ").capitalize())
+
+
+def change_review(changes: list[FileMetadataChange], library: tuple[str, ...] = ()) -> SyncReview:
+    keys = tuple(dict.fromkeys((*library, *(_sync_key(change) for change in changes))))
+    labels = ", ".join(dict.fromkeys(_review_label(key) for key in keys))
+    documents = " and ".join(dict.fromkeys(change.document for change in changes))
+    source = documents or "Library"
+    return SyncReview(
+        f"{source}: Review {labels} in Edit metadata. The file was not changed.", keys
+    )
+
+
+def pair_review(
     prepared: PreparedFileMetadata, *, allow_conversion: bool = False
-) -> str | None:
+) -> SyncReview | None:
     """Filling an absent XML document must not pick a winner between existing values."""
     preview = prepared.preview
     if preview.conflicts:
         fields = ", ".join(
             "Summary" if c.key == "issue.description" else c.label for c in preview.conflicts
         )
-        return f"Review {fields} in Edit metadata. The existing file was not changed."
+        return SyncReview(
+            f"Review {fields} in Edit metadata. The existing file was not changed.",
+            tuple(c.key for c in preview.conflicts),
+        )
+    if preview.converts_to_cbz and not allow_conversion:
+        return SyncReview("Convert this file to CBZ before synchronizing its metadata.")
+    if preview.rating_confirmation:
+        return SyncReview(
+            "Confirm Content rating in Edit metadata. The file was not changed.",
+            ("issue.content_rating",),
+        )
+    if len(preview.changes) >= 200:
+        return SyncReview(
+            "Review 200 or more XML changes in Edit metadata. The file was not changed."
+        )
+    if not preview.ready or not (preview.changes or prepared.rating_only):
+        return SyncReview("Open Edit metadata to check the file. No write was approved.")
     bound = prepared.target.binding.metadata.issues[0]
     expected = bound.values
     if (
@@ -474,30 +567,27 @@ def pair_review_reason(
         and "description" not in bound.overrides
     ):
         expected = expected.model_copy(update={"description": prepared.issue.values.description})
-    safe_corrections = (
-        (bool(preview.changes) or prepared.rating_only)
+    missing_document = any(c.field == "Document" for c in preview.changes)
+    library = tuple(
+        f"issue.{key}"
+        for key in MetadataValues.model_fields
+        if getattr(expected, key) != getattr(prepared.issue.values, key)
         and (
-            prepared.verified_id_additions_only
-            or all(safe_sync_correction(prepared, change) for change in preview.changes)
+            not missing_document
+            or (
+                key in LIBRARY_ISSUE_FIELDS
+                and (getattr(expected, key) not in (None, "", ()) or key in bound.overrides)
+            )
         )
-        and prepared.issue.values == expected
     )
-    if (
-        not preview.ready
-        or (preview.converts_to_cbz and not allow_conversion)
-        or preview.rating_confirmation
-        or not (safe_corrections or any(change.field == "Document" for change in preview.changes))
-        or len(preview.changes) >= 200
-    ):
-        return "Review the comic's embedded metadata before synchronization."
-    for key in LIBRARY_ISSUE_FIELDS:
-        previous = getattr(expected, key)
-        if previous != getattr(prepared.issue.values, key) and (
-            previous not in (None, "", ()) or key in bound.overrides
-        ):
-            return "Review the existing issue values in Edit metadata before synchronizing."
+    blocked = []
     for change in preview.changes:
-        if change.before is None or safe_sync_correction(prepared, change):
+        if safe_sync_correction(prepared, change):
+            continue
+        if not missing_document:
+            blocked.append(change)
+            continue
+        if change.before is None:
             continue
         # A verified Comic Vine issue marker may be appended to an existing Notes value.
         if (
@@ -513,8 +603,15 @@ def pair_review_reason(
             )
         ):
             continue
-        return f"Review {change.document} in Edit metadata before replacing an existing value."
-    return None
+        blocked.append(change)
+    return change_review(blocked, library) if blocked or library else None
+
+
+def pair_review_reason(
+    prepared: PreparedFileMetadata, *, allow_conversion: bool = False
+) -> str | None:
+    review = pair_review(prepared, allow_conversion=allow_conversion)
+    return review.reason if review else None
 
 
 async def inspect_issue_sync(session: AsyncSession, issue_id: int) -> PreparedFileMetadata | None:
@@ -567,7 +664,7 @@ async def queue_issue_refresh(
     username: str,
     issue_id: int,
     before: PreparedFileMetadata,
-) -> Literal["current", "review", "queued"] | None:
+) -> Literal["current", "review", "queued"] | SyncReview | None:
     current = await issue_editor_state(session, issue_id)
     old = before.target.binding.metadata.issues[0].values
     fields = {
@@ -592,9 +689,10 @@ async def queue_issue_refresh(
             candidate.target.fingerprint != before.target.fingerprint
             or candidate.preview.file_id != before.preview.file_id
             or candidate.target.path != before.target.path
-            or pair_review_reason(candidate)
         ):
             return "review"
+        if reason := pair_review(candidate):
+            return reason
         await ensure_no_active_import_file_mutation(session)
         await manager.create_job(
             session,

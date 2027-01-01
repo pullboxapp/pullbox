@@ -23,6 +23,23 @@ from pullbox.schemas.issue_metadata_editor import (
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.issue_file_metadata import _only_verified_id_additions
 from pullbox.services.issue_sync_choices import suggest_sync_choices
+from pullbox.services.metadata_sync import change_review
+
+
+def test_sync_warning_distinguishes_series_id_from_issue_ids_without_values():
+    changes = [
+        FileMetadataChange(document="MetronInfo.xml", field=path, before=None, after="private")
+        for path in (
+            "MetronInfo/Series[1]/@id",
+            "MetronInfo/IDS[1]/ID[2]",
+            "MetronInfo/IDS[1]/ID[2]/@source",
+            "MetronInfo/PrivateTag[1]",
+        )
+    ]
+    review = change_review(changes)
+    assert review.fields == ("series.provider_id", "issue.provider_ids", "xml.metadata")
+    assert "Series provider ID, Issue provider IDs" in review.reason
+    assert "private" not in review.reason.casefold()
 
 
 @pytest.mark.parametrize("linked_locg", [False, True])
@@ -64,6 +81,11 @@ def test_id_additions_require_intact_primary_and_exact_source_value_pairs(linked
         assert not _only_verified_id_additions(mi, verified, invalid)
     mi.find("IDS/ID").attrib.pop("primary")
     assert not _only_verified_id_additions(mi, verified, gcd + metron)
+    multiple = fromstring(
+        '<MetronInfo><IDS><ID source="Comic Vine" primary="true">10</ID>'
+        '<ID source="Grand Comics Database" primary="1">20</ID></IDS></MetronInfo>'
+    )
+    assert not _only_verified_id_additions(multiple, verified, metron)
 
 
 def suggest(key, left, right=None, *, current="", protected=False, verified=True):

@@ -372,10 +372,21 @@ the comic without changing the shared series. An embedded provider ID
 alone cannot prove a link. Pullbox checks the verified parent catalog,
 the issue number and an existing verified issue identity first.
 
-On issue refresh, an existing MetronInfo.xml can receive missing verified
-issue IDs when those additions are the only changes. Each new ID and source
-must match a verified library link. Existing IDs and the primary provider
-stay unchanged. The queued write rechecks the file and links.
+An existing MetronInfo.xml can receive missing verified issue IDs alongside
+independently verified corrections, such as language or publisher spelling.
+Pullbox checks the entire set of ID and source pairs against verified links.
+Existing IDs and the primary provider stay unchanged. Adding IDs does not
+authorize changes to creator billing, an existing roster or an existing story
+list. The queued write rechecks the file and links. If a change needs review,
+the synchronization warning identifies the affected fields without logging
+their values.
+
+When creating MetronInfo.xml for an exactly identified issue, Pullbox can
+normalize spaces around commas in a plain ComicInfo **Characters** or
+**Teams** list. Both documents must retain every distinct name in order.
+Quoted, incomplete or ambiguous lists do not qualify for this correction.
+Series title punctuation is checked even when a publisher correction is
+needed in the same preview.
 
 If the series language is blank and unlocked, Pullbox keeps an agreed
 two-letter language code from either XML document for that comic only.
