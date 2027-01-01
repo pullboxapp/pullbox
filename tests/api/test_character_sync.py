@@ -389,7 +389,16 @@ async def test_series_refresh_advances_only_the_last_published_roster(
 ):
     async with prepared(sec_db, tmp_path) as (path, _, plan):
         sid = plan.target.binding.metadata.series.local_id
-        await source(sec_db, plan, path, "", "", series_extra="<StartYear>1992</StartYear>")
+        # Exercise a roster replacement, not a simultaneous backfill of a missing GCD ID.
+        await source(
+            sec_db,
+            plan,
+            path,
+            "",
+            "",
+            series_extra="<StartYear>1992</StartYear>",
+            extra_ids='<ID source="Grand Comics Database">456</ID>' if field == "universes" else "",
+        )
         await add_provider(sec_db, plan, previous)
         await save_roster(sec_db, plan, previous, field)
         first = await refresh(sid)

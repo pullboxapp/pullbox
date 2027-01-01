@@ -155,7 +155,7 @@ def _matching_plan(
 
 async def verified_credit_output(
     session: AsyncSession, target: ArchiveMetadataTarget, previous: tuple[MetadataCredit, ...]
-) -> bool:
+) -> ArchivePublicationPlan | None:
     """Only the latest matching output can establish the old, complete credit list."""
     row = await _latest_publication(session, target.binding.library_file_id)
     plan = _matching_plan(target, row) if row else None
@@ -165,12 +165,10 @@ async def verified_credit_output(
         or not plan.issue.values.credits
         or xml_credits(plan.issue.values.credits) != previous
     ):
-        return False
+        return None
     await session.commit()
-    return (
-        await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
-        == plan.output_digest
-    )
+    digest = await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
+    return plan if digest == plan.output_digest else None
 
 
 async def artist_projection_digest(

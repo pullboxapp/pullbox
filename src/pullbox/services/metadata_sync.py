@@ -270,9 +270,11 @@ def safe_sync_correction(prepared: PreparedFileMetadata, change: FileMetadataCha
     ):
         return True
     if prepared.verified_id_fields:
-        # A newly linked provider cannot also revise billing or an established roster.
+        # Only previously verified links may accompany a proven, lossless roster update.
         field = xml_issue_field(change)
-        if field == "credits" or field in prepared.managed_replacements:
+        if (
+            field == "credits" or field in prepared.managed_replacements
+        ) and field not in prepared.prior_link_additions:
             return False
         if field == "story_titles":
             return change.field in prepared.verified_story_fields

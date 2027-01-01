@@ -1,9 +1,12 @@
 """Prove ownership of a previously published list before replacing it on refresh."""
 
+from collections import Counter
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import IdentityNamespace
 from pullbox.models import LibraryFile
 from pullbox.models.archive_metadata_publication import ArchiveMetadataPublication, PublicationState
@@ -102,6 +105,50 @@ def _eligible(
     )
 
 
+def same_links(previous: ArchivePublicationPlan, target: ArchiveMetadataTarget) -> bool:
+    prior = previous.target.binding.metadata
+    current = target.binding.metadata
+    old, member = prior.issues[0], current.issues[0]
+    return (
+        not previous.unlink
+        and not previous.identity_only
+        and prior.series.claims == current.series.claims
+        and prior.series.event_id == current.series.event_id
+        and old.claims == member.claims
+        and old.event_id == member.event_id
+    )
+
+
+def prior_link_additions(
+    previous: ArchivePublicationPlan, target: ArchiveMetadataTarget, fields: frozenset[str]
+) -> frozenset[str]:
+    """A missing XML ID is not a new link if the verified write saw the same claims."""
+    if not same_links(previous, target):
+        return frozenset()
+    old = previous.target.binding.metadata.issues[0]
+    member = target.binding.metadata.issues[0]
+
+    # Callers already proved the original XML and digest. A reorder is harmless,
+    # but losing a member, universe designation or exact library role is not.
+    before, after = previous.issue.values, member.values
+    retained = {
+        key
+        for key in APPEARANCE_GROUP
+        if key in fields and Counter(getattr(before, key)) <= Counter(getattr(after, key))
+    }
+    if (
+        "credits" in fields
+        and provider_managed(previous.issue, old, "credits")
+        and member.baseline
+        and provider_managed(member.baseline, member, "credits")
+    ):
+        from pullbox.services.issue_file_metadata_review import _billing
+
+        if _billing(before.credits) <= _billing(after.credits):
+            retained.add("credits")
+    return frozenset(retained)
+
+
 def _matches_original(
     files: ArchiveMetadataFiles, previous: MetadataSnapshot, fields: frozenset[str]
 ) -> frozenset[str]:
@@ -144,19 +191,19 @@ async def verified_replacements(
     target: ArchiveMetadataTarget,
     files: ArchiveMetadataFiles,
     fields: frozenset[str],
-) -> frozenset[str]:
+) -> tuple[frozenset[str], ArchivePublicationPlan | None]:
     previous = await last_managed_write(session, target)
     await session.commit()
     if previous is None or not (eligible := _eligible(previous, target, fields)):
-        return frozenset()
+        return frozenset(), None
     verified = await _file_work(lambda _: _matches_original(files, previous.issue, eligible))
     if (
         verified
         and await _file_work(lambda stop: _digest(target.path, target.fingerprint, stop))
         == previous.output_digest
     ):
-        return verified
-    return frozenset()
+        return verified, previous
+    return frozenset(), None
 
 
 async def require_replacements(

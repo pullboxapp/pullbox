@@ -6,6 +6,8 @@ import json
 from pydantic import TypeAdapter
 
 from pullbox.core.archive_metadata import ArchiveMetadataFiles
+from pullbox.core.archive_metadata_fields import archive_issue_identities, xml_credits
+from pullbox.core.featured_names import APPEARANCE_GROUP
 from pullbox.core.metadata_identity import MetadataEntityKind
 from pullbox.schemas.issue_file_metadata import FileMetadataChange, FileMetadataPreview
 from pullbox.schemas.metadata_issue_arcs import ArcProjection
@@ -14,6 +16,7 @@ from pullbox.schemas.metadata_snapshot import MetadataSnapshot
 from pullbox.services.archive_metadata_binding import ArchiveMetadataTarget
 from pullbox.services.archive_metadata_reconciliation import reconcile_archive_metadata
 from pullbox.services.archive_metadata_rendering import (
+    _SOURCES,
     ArchiveMetadataRenderError,
     render_archive_metadata,
 )
@@ -35,7 +38,7 @@ from pullbox.services.metadata_gap_sync import (
     identified_gap_pair,
 )
 from pullbox.services.metadata_series_refresh_state import RefreshEntityState
-from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS
+from pullbox.services.series_metadata_propagation_rendering import REFRESH_FIELDS, REPLACEMENTS
 
 
 def stable_propagation_evidence(value: RefreshEntityState | ArchiveMetadataTarget) -> bytes:
@@ -68,6 +71,32 @@ def canonical_snapshot(state: RefreshEntityState, kind: MetadataEntityKind) -> M
         origins=state.baseline.origins if state.baseline else (),
     )
     return with_reference_pages(state, snapshot)
+
+
+def _check_prior_links(
+    issue: MetadataSnapshot,
+    fields: frozenset[str],
+    old: dict[str, str],
+    files: ArchiveMetadataFiles,
+) -> bool:
+    """Route a pending backfill to paired review, never grant ID writes to a projection."""
+    ids = archive_issue_identities(issue.identities)
+    if len(ids) < 2:
+        return False
+    linked = {(_SOURCES[ref.namespace], ref.external_id) for ref in ids}
+    present = {
+        (old.get(path + "/@source"), value)
+        for path, value in old.items()
+        if path.startswith("MetronInfo/IDS[1]/ID[") and path.endswith("]")
+    }
+    if not linked.intersection(present) or linked <= present:
+        return False
+    if any(REPLACEMENTS[key] in fields for key in APPEARANCE_GROUP):
+        return True
+    if not issue.values.credits or not any(k.startswith("MetronInfo/Credits[") for k in old):
+        return False
+    archive = reconcile_archive_metadata(files, story_baseline=issue)
+    return xml_credits(issue.values.credits) != archive.metroninfo.issue.credits
 
 
 def prepare_projection(
@@ -135,6 +164,7 @@ def prepare_projection(
     aliases: frozenset[str] = frozenset()
     formats = {}
     existing: set[str] = set()
+    check_prior_links = False
     for name, original, rendered in (
         ("ComicInfo.xml", files.comicinfo.payload, pair.comicinfo),
         ("MetronInfo.xml", files.metroninfo.payload, pair.metroninfo),
@@ -143,18 +173,18 @@ def prepare_projection(
         existing.update(old)
         if name == "ComicInfo.xml":
             aliases = equivalent_comicinfo_alias_changes(old, new)
-        elif (
-            fields >= REFRESH_FIELDS
-            and issue.values.credits
-            and not any(path.startswith("MetronInfo/Credits[") for path in old)
-        ):
-            # A valid pair can still have credits only in ComicInfo. Use the
-            # normal issue review gates, never extend a series-only edit.
-            archive = reconcile_archive_metadata(files, story_baseline=issue)
-            if comicinfo_credit_additions(bound, archive, issue) or has_unconfirmed_billing(
-                bound, archive, issue
+        elif fields >= REFRESH_FIELDS:
+            if issue.values.credits and not any(
+                path.startswith("MetronInfo/Credits[") for path in old
             ):
-                raise ArchiveMetadataRenderError("propagation_pair_required")
+                # A valid pair can still have credits only in ComicInfo. Use the
+                # normal issue review gates, never extend a series-only edit.
+                archive = reconcile_archive_metadata(files, story_baseline=issue)
+                if comicinfo_credit_additions(bound, archive, issue) or has_unconfirmed_billing(
+                    bound, archive, issue
+                ):
+                    raise ArchiveMetadataRenderError("propagation_pair_required")
+            check_prior_links = _check_prior_links(issue, fields, old, files)
         key = "ComicInfo/Format[1]" if name == "ComicInfo.xml" else "MetronInfo/Series[1]/Format[1]"
         formats[name] = old.get(key)
         changes.extend(
@@ -186,6 +216,7 @@ def prepare_projection(
             unchanged=not changes,
         ),
         equivalent_alias_changes=aliases,
+        check_prior_links=check_prior_links,
         verified_reference_fields=verified_reference_fields(files, issue, pair),
         equivalent_format_change=equivalent_format_change(
             bound, formats["ComicInfo.xml"], formats["MetronInfo.xml"]

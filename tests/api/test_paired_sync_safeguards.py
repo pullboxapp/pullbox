@@ -2,20 +2,28 @@
 
 import json
 from datetime import UTC, datetime
+from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
 from defusedxml.ElementTree import fromstring
 from sqlalchemy import select
 
-from pullbox.models import Issue, LibraryFile
-from pullbox.services.issue_file_metadata import prepare_file_metadata
+from pullbox.models import Issue, LibraryFile, Series
+from pullbox.models.metadata_identity import IssueExternalIdentity
+from pullbox.schemas.metadata_credits import parse_credits
+from pullbox.schemas.metadata_issue_universes import IssueUniverseEntry
+from pullbox.services.issue_file_metadata import prepare_file_metadata, write_file_metadata
+from pullbox.services.issue_library_editor import issue_editor_state
+from pullbox.services.metadata_baselines import MetadataBaselineWrite, save_metadata_baselines
+from pullbox.services.metadata_credits import write_issue_credits
 from pullbox.services.metadata_sync import pair_review_reason
 from pullbox.utilities.models import UtilityJobLog
 from tests.api.test_automatic_metadata_sync import refresh as refresh
 from tests.api.test_automatic_metadata_sync import refresh_issue as refresh_issue
 from tests.api.test_automatic_metadata_sync import seed_languages
-from tests.api.test_character_sync import add_provider, save_roster
+from tests.api.test_character_sync import NAMES, WORLDS, add_provider, assert_roster, save_roster
+from tests.api.test_credit_reconciliation import ADDITIONS, PREVIOUS, seed
 from tests.api.test_issue_archive_metadata import sec_db as sec_db
 from tests.api.test_legacy_catalog_count_sync import legacy_copy
 from tests.api.test_metadata_sources_api import csrf
@@ -24,6 +32,8 @@ from tests.api.test_series_scalar_sync import set_parent
 from tests.api.test_series_title_sync import EXACT, titled_copy
 from tests.integration.metadata_identity.test_archive_metadata_publication import prepared
 from tests.integration.metadata_identity.test_content_rating_decisions import rating_pair
+from tests.integration.metadata_identity.test_issue_metadata_editor import no_control, no_progress
+from tests.integration.metadata_identity.test_issue_tag_editor import source
 
 pytest_plugins = ["conftest_security"]
 
@@ -167,3 +177,175 @@ async def test_new_provider_id_cannot_replace_a_previously_synced_roster(
             assert "Characters" in pair_review_reason(pair)
         assert await refresh_issue(iid) == "review"
         assert path.read_bytes() == before
+
+
+async def test_series_refresh_cannot_backfill_id_and_replace_universes(sec_db, tmp_path, refresh):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        sid = plan.target.binding.metadata.series.local_id
+        await source(sec_db, plan, path, "", "", series_extra="<StartYear>1992</StartYear>")
+        await add_provider(sec_db, plan, "gcd_local")
+        await save_roster(sec_db, plan, "gcd_local", "universes")
+        assert (await refresh(sid))["counts"] == {"written": 1}
+        before = path.read_bytes()
+        await save_roster(
+            sec_db,
+            plan,
+            "metron_api",
+            "universes",
+            worlds=(IssueUniverseEntry(name="Earth", designation="002"),),
+        )
+        result = await refresh(sid)
+        assert result["counts"] == {"attention": 1}
+        assert "Universes" in result["targets"][0]["reason"]
+        assert path.read_bytes() == before
+
+
+async def publish_without_ids(factory, plan, iid, fields):
+    # Series propagation records verified links but only writes the requested XML fields.
+    await add_provider(factory, plan, "gcd_local")
+    async with factory.begin() as db:
+        series = await db.get(Series, plan.target.binding.metadata.series.local_id)
+        series.sort_title = "Example sorted"
+    async with factory() as db:
+        pair = await prepare_file_metadata(db, iid, propagation_fields=fields)
+    assert (
+        await write_file_metadata(
+            factory,
+            iid,
+            pair.preview.review_key,
+            uuid4(),
+            limit=1000000,
+            propagation_fields=fields,
+            check_control=no_control,
+            progress=no_progress,
+        )
+        == "written"
+    )
+
+
+def assert_issue_ids(archive):
+    mi = fromstring(archive.read("MetronInfo.xml"))
+    assert [(n.text, n.attrib) for n in mi.findall("IDS/ID")] == [
+        ("42", {"primary": "true", "source": "Metron"}),
+        ("456", {"source": "Grand Comics Database"}),
+    ]
+    assert archive.read("page.jpg") == b"page bytes"
+
+
+@pytest.mark.parametrize("field", ["characters", "teams", "locations", "universes"])
+@pytest.mark.parametrize("case", ["add", "remove", "series"])
+async def test_existing_id_backfill_retains_every_appearance(
+    sec_db, tmp_path, refresh_issue, queue, field, case, refresh
+):
+    async with prepared(sec_db, tmp_path) as (path, _, plan):
+        iid, _ = await save_roster(
+            sec_db, plan, "metron_api", field, names=NAMES[1:], worlds=WORLDS[1:]
+        )
+        assert await refresh_issue(iid) == "queued"
+        await queue.dispatch_next()
+        await publish_without_ids(sec_db, plan, iid, frozenset({"sort_title", field}))
+        before = path.read_bytes()
+        await save_roster(
+            sec_db,
+            plan,
+            "metron_api",
+            field,
+            names=NAMES[:2] if case == "remove" else NAMES,
+            worlds=WORLDS[:1] if case == "remove" else WORLDS,
+        )
+        async with sec_db() as db:
+            pair = await prepare_file_metadata(db, iid, automatic_pair=True)
+        assert pair.verified_id_fields and field in pair.managed_replacements
+        if case == "remove":
+            assert field.capitalize() in pair_review_reason(pair)
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        assert not pair_review_reason(pair), pair_review_reason(pair)
+        if case == "series":
+            report = await refresh(plan.target.binding.metadata.series.local_id)
+            assert report["counts"] == {"written": 1}, report["targets"]
+        else:
+            assert await refresh_issue(iid) == "queued"
+            await queue.dispatch_next()
+        with ZipFile(path) as archive:
+            assert_issue_ids(archive)
+            assert_roster(archive, field)
+        assert await refresh_issue(iid) == "current"
+
+
+@pytest.mark.parametrize("case", ["add", "relinked", "lost_role", "locked", "series"])
+async def test_existing_id_backfill_with_verified_creator_additions(
+    sec_db, tmp_path, refresh_issue, queue, case, refresh
+):
+    async with prepared(sec_db, tmp_path, comicinfo=PREVIOUS) as (path, _, plan):
+        prior = plan.issue.values.credits
+        if case == "lost_role":
+            # Both "cover artist" and "cover" render as Cover in MetronInfo.
+            prior = parse_credits([{"name": "Rob Liefeld", "role": "cover artist, inker, writer"}])
+        iid = await seed(sec_db, plan, "auto", credits=prior)
+        await publish_without_ids(sec_db, plan, iid, frozenset({"sort_title"}))
+        before = path.read_bytes()
+        async with sec_db.begin() as db:
+            if case == "relinked":
+                link = await db.scalar(
+                    select(IssueExternalIdentity).where(
+                        IssueExternalIdentity.issue_id == iid,
+                        IssueExternalIdentity.identity_namespace == "gcd",
+                    )
+                )
+                link.revision += 1
+                await db.flush()
+            member = (await issue_editor_state(db, iid)).issues[0]
+            origins = member.baseline.origins
+            if case == "locked":
+                origins = tuple(
+                    o.model_copy(update={"user_override": True, "source": None})
+                    if o.field == "credits"
+                    else o
+                    for o in origins
+                )
+            updated = member.baseline.model_copy(
+                update={
+                    "identities": member.identities,
+                    "values": member.values.model_copy(update={"credits": ADDITIONS}),
+                    "origins": origins,
+                }
+            )
+            await write_issue_credits(db, {iid: ADDITIONS})
+            await save_metadata_baselines(
+                db, [MetadataBaselineWrite(iid, updated, member.baseline_revision)]
+            )
+        async with sec_db() as db:
+            pair = await prepare_file_metadata(db, iid, automatic_pair=True)
+        if case == "locked":
+            assert any(c.key == "issue.credits" for c in pair.preview.conflicts)
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        assert pair.verified_id_fields and pair.preview.credit_additions
+        if case in {"relinked", "lost_role"}:
+            assert "Creator credits" in pair_review_reason(pair)
+            assert await refresh_issue(iid) == "review"
+            assert path.read_bytes() == before
+            return
+        assert not pair_review_reason(pair), pair_review_reason(pair)
+        if case == "series":
+            report = await refresh(plan.target.binding.metadata.series.local_id)
+            assert report["counts"] == {"written": 1}, report["targets"]
+        else:
+            assert await refresh_issue(iid) == "queued"
+            await queue.dispatch_next()
+        with ZipFile(path) as archive:
+            assert_issue_ids(archive)
+            ci = fromstring(archive.read("ComicInfo.xml"))
+            assert ci.findtext("Writer") == ci.findtext("Penciller") == "Rob Liefeld"
+            mi = fromstring(archive.read("MetronInfo.xml"))
+            assert {
+                c.findtext("Creator"): {r.text for r in c.findall("Roles/Role")}
+                for c in mi.findall("Credits/Credit")
+            } == {
+                "Drew Gill": {"Designer", "Production"},
+                "Rob Liefeld": {"Artist", "Cover", "Inker", "Penciller", "Writer"},
+            }
+        assert await refresh_issue(iid) == "current"

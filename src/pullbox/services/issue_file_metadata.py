@@ -515,6 +515,8 @@ class PreparedFileMetadata:
     comicinfo_corrections: frozenset[str] = frozenset()
     equivalent_alias_changes: frozenset[str] = frozenset()
     verified_id_fields: frozenset[str] = frozenset()
+    check_prior_links: bool = False
+    prior_link_additions: frozenset[str] = frozenset()
     verified_gap_fields: frozenset[str] = frozenset()
     check_embedded_gaps: bool = False
     embedded_fills: frozenset[str] = frozenset()
@@ -825,6 +827,7 @@ async def prepare_file_metadata(
                 files,
                 sync=propagation_fields is None or "genres" in propagation_fields,
             )
+        roster_write = None
         if propagation_fields is not None:
             from pullbox.services.series_metadata_propagation_preview import prepare_projection
             from pullbox.services.series_metadata_propagation_rendering import (
@@ -853,7 +856,9 @@ async def prepare_file_metadata(
                         raise
                     from pullbox.services.managed_appearance_sync import verified_replacements
 
-                    proven = await verified_replacements(session, target, files, propagation_fields)
+                    proven, roster_write = await verified_replacements(
+                        session, target, files, propagation_fields
+                    )
                     if not proven:
                         raise
                     approved = propagation_fields.union(REPLACEMENTS[key] for key in proven)
@@ -866,6 +871,15 @@ async def prepare_file_metadata(
                         arc_projection,
                     )
                     prepared = replace(prepared, managed_replacements=proven)
+                if prepared.check_prior_links:
+                    from pullbox.services.managed_appearance_sync import (
+                        last_managed_write,
+                        same_links,
+                    )
+
+                    prior = roster_write or await last_managed_write(session, target)
+                    if prior and same_links(prior, target):
+                        raise ArchiveMetadataRenderError("propagation_pair_required")
                 # Let identity verification and unsafe XML take precedence over count review.
                 if count_review:
                     raise ArchiveMetadataRenderError(
@@ -926,6 +940,7 @@ async def prepare_file_metadata(
             isinstance(editor, ManagedIssueReview) and "series.title" in editor.series_choices
         )
         repairs: frozenset[str] = frozenset()
+        credit_write = None
         additions: list[str] = []
         file_credits: tuple[MetadataCredit, ...] = ()
         reviewable = (managed or automatic_pair) and not isinstance(editor, RefreshedIssueReview)
@@ -977,7 +992,9 @@ async def prepare_file_metadata(
                     proposed = await asyncio.to_thread(
                         additive_credits, binding.metadata, archive, prepared.issue
                     )
-                    if proposed and await verified_credit_output(session, target, previous):
+                    if proposed:
+                        credit_write = await verified_credit_output(session, target, previous)
+                    if credit_write:
                         additions = proposed
                 else:
                     additions = await asyncio.to_thread(
@@ -1065,7 +1082,9 @@ async def prepare_file_metadata(
             if candidates:
                 from pullbox.services.managed_appearance_sync import verified_replacements
 
-                replacements = await verified_replacements(session, target, files, candidates)
+                replacements, roster_write = await verified_replacements(
+                    session, target, files, candidates
+                )
                 repairs = repairs.union(f"issue.{key}" for key in replacements)
         # Rebuild a blocked preview once, with the independently checked corrections.
         if binding_proof and archive is not None:
@@ -1103,6 +1122,15 @@ async def prepare_file_metadata(
                 ]
             if replacements:
                 prepared = replace(prepared, managed_replacements=replacements)
+            if prepared.verified_id_fields and (roster_write or credit_write):
+                from pullbox.services.managed_appearance_sync import prior_link_additions
+
+                retained = frozenset[str]()
+                if roster_write:
+                    retained = prior_link_additions(roster_write, target, replacements)
+                if credit_write and not prepared.preview.credit_removals:
+                    retained |= prior_link_additions(credit_write, target, frozenset({"credits"}))
+                prepared = replace(prepared, prior_link_additions=retained)
             if "issue.notes" in repairs:
                 prepared.preview.verified_repair = "summary_note"
             elif RATING_REPAIRS.intersection(repairs):
