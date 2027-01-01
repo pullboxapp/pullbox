@@ -465,6 +465,49 @@ Review never starts a scan or import, changes a match to another issue, writes
 comic files, retries metadata, approves a safety exception, deletes history
 or runs rollback.
 
+## Library and Manual Matching
+
+These GETs require `read`. They read the database, not the filesystem.
+They do not expose paths, checksums or original XML.
+
+| GET | Result |
+| --- | --- |
+| `/library/stats` | File, format, size and assignment totals. |
+| `/library/roots` | Paged root IDs, names, enabled state and storage permissions. |
+| `/library/files` | Paged registered files with their assignment and linked issue. |
+| `/library/files/{file_id}` | One registered file. |
+
+Filter files by `root_id`, `issue_id`, `storage_mode`, `file_format`, `matched`
+or `q` (literal filename or parsed series substring). Use `matched=false`
+for the Manual Matching queue. A file is matched when it is a primary or an
+additional copy, regardless of its confidence score. The file's `page_count`
+is independent of the issue's `catalog_page_count`.
+
+Both POSTs require `read` and `library:write`. Use registered file IDs only.
+
+1. POST `/library/files/{file_id}/match/preview` with the unmatched file's
+   `revision`. Supply `issue_id` for a particular Pullbox issue, or omit it
+   to look for a unique local candidate. No assignment happens in preview.
+2. Check the proposed issue, verified series and issue IDs, publication
+   details, filename and embedded evidence. LOCG release references are not
+   necessarily canonical issue IDs. If there is no unique candidate, use
+   `/series` and `/series/{series_id}/issues` to choose one and preview again.
+3. Only for a reviewed, ready match, POST
+   `/library/files/{file_id}/match/confirm` within ten minutes using the
+   same key. Include the explicit issue ID even for a suggested match:
+
+```json
+{"revision":"<file revision>","issue_id":42,"confirmation":"<preview token>","confirm":true}
+```
+
+Confirmation returns the updated file and marks the issue owned. It saves
+the verified checksum for a managed file and preserves referenced storage.
+HTTP 409 means the match is blocked or the preview is no longer valid.
+Reload the record and review the evidence before trying again. A confirmation
+cannot override conflicting evidence, an existing assignment, active work
+or a safety check. Neither operation contacts providers, moves or rewrites
+files, replaces a copy or releases ownership.
+
 ## Shared contracts
 
 - Register public operations before building the integration contract. Use

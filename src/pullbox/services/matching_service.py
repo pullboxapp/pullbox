@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from pullbox.core.release_parser import ParsedRelease
     from pullbox.core.source_metadata import SourceMetadata
+    from pullbox.services.library_match_ownership import ReviewGuard
 
 logger = structlog.get_logger(__name__)
 
@@ -91,6 +92,7 @@ class MatchingService:
         issue_id: int,
         *,
         revision: str | None = None,
+        review_guard: ReviewGuard | None = None,
     ) -> LibraryFile:
         """An explicit choice can supply missing evidence, not contradict it."""
         file = await session.get(LibraryFile, library_file_id)
@@ -100,7 +102,9 @@ class MatchingService:
         if not issue:
             raise NotFoundError("Issue", issue_id)
         inspected = await inspect_file(session, file, revision=revision)
-        await self._accept_match(session, file, issue, inspected, MatchConfidence.MANUAL)
+        await self._accept_match(
+            session, file, issue, inspected, MatchConfidence.MANUAL, review_guard=review_guard
+        )
         return file
 
     @staticmethod
@@ -210,8 +214,10 @@ class MatchingService:
         issue: Issue,
         inspected: InspectedFile,
         confidence: MatchConfidence,
+        *,
+        review_guard: ReviewGuard | None = None,
     ) -> None:
-        await claim_file(session, file, issue, inspected, confidence)
+        await claim_file(session, file, issue, inspected, confidence, review_guard=review_guard)
         self._apply_metadata(file, inspected.evidence.metadata)
         await session.flush()
         await session.refresh(file, ["updated_at"])

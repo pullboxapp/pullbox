@@ -23,6 +23,22 @@ type Ids = dict[IdentityNamespace, str]
 VERIFIED = IdentityVerificationState.VERIFIED
 
 
+async def series_provider_ids(db: AsyncSession, ids: tuple[int, ...]) -> dict[int, Ids]:
+    links: dict[int, Ids] = defaultdict(dict)
+    for link in await db.scalars(
+        select(SeriesExternalIdentity).where(
+            SeriesExternalIdentity.series_id.in_(ids),
+            SeriesExternalIdentity.verification_state == VERIFIED,
+        )
+    ):
+        links[link.series_id][link.identity_namespace] = link.external_id
+    # An edition is an issue, not a second series ID.
+    for sid, edition in (await linked_editions(db, ids)).items():
+        if edition.parent_id.isdecimal():
+            links[sid][IdentityNamespace.LOCG] = edition.parent_id
+    return links
+
+
 async def series_summaries(db: AsyncSession, rows: list[Series]) -> list[SeriesSummary]:
     if not rows:
         return []
@@ -41,18 +57,7 @@ async def series_summaries(db: AsyncSession, rows: list[Series]) -> list[SeriesS
         .tuples()
         .all()
     )
-    links: dict[int, Ids] = defaultdict(dict)
-    for link in await db.scalars(
-        select(SeriesExternalIdentity).where(
-            SeriesExternalIdentity.series_id.in_(ids),
-            SeriesExternalIdentity.verification_state == VERIFIED,
-        )
-    ):
-        links[link.series_id][link.identity_namespace] = link.external_id
-    # An edition is an issue, not a second series ID.
-    for sid, edition in (await linked_editions(db, ids)).items():
-        if edition.parent_id.isdecimal():
-            links[sid][IdentityNamespace.LOCG] = edition.parent_id
+    links = await series_provider_ids(db, ids)
     return [
         SeriesSummary(
             id=row.id,
