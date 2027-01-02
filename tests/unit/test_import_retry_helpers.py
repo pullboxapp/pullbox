@@ -108,7 +108,7 @@ def test_copy_retry_import_settings_clones_runtime_policy_fields() -> None:
         source_preserved=True,
         convert_to_preferred_format=True,
         update_embedded_comicinfo_from_match=True,
-        ingest_policy_snapshot={"rename": True},
+        ingest_policy_snapshot={"rename": True, "api_v2_execution": {"owner": "previous"}},
         search_on_add=True,
         file_handling_mode="managed_copy",
         source_layout_snapshot={"schema_version": 1, "mode": "auto"},
@@ -131,6 +131,7 @@ def test_copy_retry_import_settings_clones_runtime_policy_fields() -> None:
     assert retry.convert_to_preferred_format is True
     assert retry.update_embedded_comicinfo_from_match is True
     assert retry.ingest_policy_snapshot == {"rename": True}
+    assert original.ingest_policy_snapshot["api_v2_execution"] == {"owner": "previous"}
     assert retry.ingest_policy_snapshot is not original.ingest_policy_snapshot
     assert retry.search_on_add is True
     assert retry.file_handling_mode == "managed_copy"

@@ -26,7 +26,9 @@ from pullbox.schemas.api_imports import (
     SeriesRecord,
 )
 from pullbox.schemas.pagination import PaginatedResponse
+from pullbox.services import api_import_controls as controls
 from pullbox.services import api_imports as workspace
+from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_catalog_outcomes import MANUAL_CATALOG_OUTCOMES, catalog_outcome
 from pullbox.services.import_history_scope import (
     FOLLOW_UP_FILE_STATUSES,
@@ -39,11 +41,17 @@ from pullbox.services.import_history_scope import (
 from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
 from pullbox.services.import_workflow_state import ACTIVE_IMPORT_JOB_STATUSES
 
-router = APIRouter(prefix="/imports", dependencies=[Depends(read)])
+router = APIRouter(prefix="/imports")
+Reader = Annotated[ApiPrincipal, Depends(read)]
 
 
 async def _jobs(
-    session: DbSession, page: ImportPage, *, collection: bool = False, follow_up: bool = False
+    session: DbSession,
+    page: ImportPage,
+    key: ApiPrincipal,
+    *,
+    collection: bool = False,
+    follow_up: bool = False,
 ) -> PaginatedResponse[ImportRecord]:
     query = select(Job).where(
         *history_filters(
@@ -61,39 +69,39 @@ async def _jobs(
     jobs, total = await select_page(
         session, query.order_by(Job.created_at.desc(), Job.id.desc()), page
     )
-    return page.result(await workspace.job_records(session, jobs), total)
+    return page.result(await controls.records(session, jobs, key), total)
 
 
 @router.get("/collection", openapi_extra=read.schema)
 async def import_collection(
-    session: DbSession, page: Annotated[ImportPage, Query()]
+    session: DbSession, page: Annotated[ImportPage, Query()], key: Reader
 ) -> PaginatedResponse[ImportRecord]:
-    return await _jobs(session, page, collection=True)
+    return await _jobs(session, page, key, collection=True)
 
 
 @router.get("/follow-up", openapi_extra=read.schema)
 async def import_follow_up(
-    session: DbSession, page: Annotated[ImportPage, Query()]
+    session: DbSession, page: Annotated[ImportPage, Query()], key: Reader
 ) -> PaginatedResponse[ImportRecord]:
-    return await _jobs(session, page, follow_up=True)
+    return await _jobs(session, page, key, follow_up=True)
 
 
 @router.get("/history", openapi_extra=read.schema)
 async def import_history(
-    session: DbSession, page: Annotated[HistoryPage, Query()]
+    session: DbSession, page: Annotated[HistoryPage, Query()], key: Reader
 ) -> PaginatedResponse[ImportRecord]:
-    return await _jobs(session, page)
+    return await _jobs(session, page, key)
 
 
 @router.get("/{job_id}", openapi_extra=read.schema)
-async def import_record(session: DbSession, job_id: RecordId) -> ImportRecord:
+async def import_record(session: DbSession, job_id: RecordId, key: Reader) -> ImportRecord:
     job = await workspace.require_job(session, job_id)
-    return (await workspace.job_records(session, [job]))[0]
+    return (await controls.records(session, [job], key))[0]
 
 
 @router.get("/{job_id}/series", openapi_extra=read.schema)
 async def import_series(
-    session: DbSession, job_id: RecordId, page: Annotated[SeriesPage, Query()]
+    session: DbSession, job_id: RecordId, page: Annotated[SeriesPage, Query()], key: Reader
 ) -> PaginatedResponse[SeriesRecord]:
     job = await workspace.require_job(session, job_id)
     query = select(Group).where(Group.import_job_id == job_id)
@@ -124,7 +132,7 @@ async def import_series(
 
 @router.get("/{job_id}/files", openapi_extra=read.schema)
 async def import_files(
-    session: DbSession, job_id: RecordId, page: Annotated[FilePage, Query()]
+    session: DbSession, job_id: RecordId, page: Annotated[FilePage, Query()], key: Reader
 ) -> PaginatedResponse[FileRecord]:
     job = await workspace.require_job(session, job_id)
     query = select(File).where(File.import_job_id == job_id)
@@ -159,7 +167,7 @@ async def import_files(
 
 @router.get("/{job_id}/story-arcs", openapi_extra=read.schema)
 async def import_arcs(
-    session: DbSession, job_id: RecordId, page: Annotated[ChildPage, Query()]
+    session: DbSession, job_id: RecordId, page: Annotated[ChildPage, Query()], key: Reader
 ) -> PaginatedResponse[ArcRecord]:
     job = await workspace.require_job(session, job_id)
     query = select(Arc).where(Arc.import_job_id == job_id)

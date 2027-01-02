@@ -354,6 +354,17 @@ async def _publish_current_snapshot_event_for_job(
     return job.status
 
 
+async def commit_import_control(session: AsyncSession, job: ImportJob) -> None:
+    """Commit a reviewed checkpoint with its Activity projection before broadcasting it."""
+    event = ImportProgressEvent.model_validate(job.progress_snapshot)
+    event.progress_revision = max(
+        event.progress_revision, get_highest_visible_progress_revision(job.id) + 1
+    )
+    await emit_progress(session, job, event, progress_callback=_publish_progress_event)
+    if event.status == ImportJobStatus.CANCELLED:
+        purge_import_runtime_state(event.job_id)
+
+
 async def _build_import_service(session: AsyncSession) -> Any:
     """Build an ImportService with full dependencies."""
     from pullbox.composition.services import build_import_service

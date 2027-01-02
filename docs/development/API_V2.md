@@ -847,6 +847,36 @@ issue, override safety checks, adopt existing library files, repair nested
 archives, activate a future layout, import Story Arcs, delete or roll back.
 Use Pullbox for these separate decisions.
 
+## Controlling a reviewed import
+
+Check `controls` on `GET /imports/{job_id}` before offering actions. Only the
+key that confirmed execution can control it. The key must still have
+`read`, `metadata:write`, `library:write` and, if monitoring or search was
+approved, `acquisition:write`. Older executions without recorded approval,
+browser jobs, scans and jobs awaiting recovery have no API controls.
+
+1. POST `{"action":"pause"}` to `/imports/{job_id}/control/preview`.
+   Review the returned job, action and effect. Use `resume` or `cancel`
+   instead of `pause` only when listed.
+2. Within ten minutes, POST the same action, the returned confirmation
+   token and explicit consent to `/imports/{job_id}/control`:
+
+```json
+{"action":"pause","confirmation":"<preview token>","confirm":true}
+```
+
+Pause preserves completed work. Resume continues the approved import from
+its checkpoint, including any previously approved monitoring or searches.
+Pullbox checks the destination, remaining file signatures and matches again
+at preview and confirmation. Cancel is only available while paused in the
+queue **before execution starts**. It retains the files, selections and
+history; it never requests rollback or deletion. A started import can be
+paused but cannot be cancelled through this API.
+
+Read the job again after a lost response. If the job or its evidence
+changed (409), review the current state before requesting a fresh preview.
+Do not automatically repeat a control request.
+
 ## Library and Manual Matching
 
 These GETs require `read`. They read the database, not the filesystem.

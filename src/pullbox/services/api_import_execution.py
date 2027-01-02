@@ -36,7 +36,7 @@ from pullbox.services.import_file_selection import not_excluded_from_review
 from pullbox.services.import_workflow_state import ACTIVE_IMPORT_JOB_STATUSES
 
 
-def _check_sources(sources: list[tuple[str, dict[str, object]]]) -> None:
+def check_sources(sources: list[tuple[str, dict[str, object]]]) -> None:
     for path, expected in sources:
         validate_file_identity_signature(expected, build_file_identity_signature(Path(path)))
 
@@ -54,11 +54,13 @@ async def _policy(session: AsyncSession, job: ImportJob) -> ImportJob:
     return snapshot
 
 
-def _effects(job: ImportJob) -> str:
+def execution_effects(job: ImportJob) -> str:
+    snapshot = dict(job.ingest_policy_snapshot or {})
+    snapshot.pop("api_v2_execution", None)
     return revision(
         job.target_library_root_id,
         job.file_handling_mode,
-        job.ingest_policy_snapshot,
+        snapshot,
         job.effective_transfer_method,
         job.source_preserved,
         job.move_to_library,
@@ -91,6 +93,10 @@ async def _check_job(session: AsyncSession, job: ImportJob, *, lock: bool) -> li
     for arc in await session.scalars(arcs.with_for_update() if lock else arcs):
         if arc.selected_for_import or arc.status == ImportedStoryArcStatus.CONFIRMED:
             raise conflict()
+    return await execution_roots(session, job, lock=lock)
+
+
+async def execution_roots(session: AsyncSession, job: ImportJob, *, lock: bool) -> list[str]:
     roots = select(LibraryRoot).order_by(LibraryRoot.id)
     if job.file_handling_mode == ImportFileHandlingMode.MANAGED_COPY:
         roots = roots.where(
@@ -103,7 +109,13 @@ async def _check_job(session: AsyncSession, job: ImportJob, *, lock: bool) -> li
             LibraryRoot.enabled.is_(True), LibraryRoot.allow_referenced_registrations.is_(True)
         )
     evidence = [
-        row_digest(root)
+        revision(
+            root.id,
+            root.path,
+            root.enabled,
+            root.allow_managed_writes,
+            root.allow_referenced_registrations,
+        )
         for root in await session.scalars(roots.with_for_update() if lock else roots)
     ]
     if not evidence:
@@ -152,7 +164,7 @@ def _eligible(file: File, group: Group) -> bool:
     return True
 
 
-async def _library_targets(
+async def library_targets(
     session: AsyncSession,
     new_series: set[int],
     targets: dict[int, tuple[int, int | None]],
@@ -202,9 +214,28 @@ async def _library_targets(
     return revision([tuple(row) for row in rows])
 
 
+def file_approval(file: File, group: Group) -> str:
+    # Group status and counters advance while importing, but never authorize a
+    # new source, a different match or a new safety exception on resume.
+    return revision(
+        file.id,
+        file.file_path,
+        file.file_size,
+        file.source_signature,
+        file.matched_issue_id,
+        file.matched_issue_cv_id,
+        file.parsed_issue_number,
+        file.diagnostics,
+        group.id,
+        group.cv_id,
+        group.user_selected_cv_id,
+        group.series_id if group.status == Status.DUPLICATE else None,
+    )
+
+
 async def _selection(
     session: AsyncSession, job: ImportJob, plan: ImportExecution, *, lock: bool
-) -> str:
+) -> tuple[str, dict[str, str]]:
     groups = select(Group).where(Group.import_job_id == job.id).order_by(Group.id)
     parents = {g.id: g for g in await session.scalars(groups.with_for_update() if lock else groups)}
     proof = hashlib.sha256()
@@ -225,6 +256,7 @@ async def _selection(
     if lock:
         files = files.with_for_update()
     sources = []
+    approvals = {}
     selected = set()
     rows = await session.stream_scalars(files.execution_options(yield_per=100))
     try:
@@ -242,6 +274,8 @@ async def _selection(
                     raise conflict()
                 targets[file.matched_issue_id] = (parent.series_id, file.matched_issue_cv_id)
             plan.file_ids.append(file.id)
+            if lock:
+                approvals[str(file.id)] = file_approval(file, parent)
             plan.source_bytes += file.file_size
             selected.add(parent.id)
             sources.append((file.file_path, dict(file.source_signature)))
@@ -250,9 +284,9 @@ async def _selection(
     if not sources or not required.issubset(selected):
         raise conflict()
     plan.series_ids = sorted(selected)
-    library = await _library_targets(session, new_series, targets, lock=lock)
-    await asyncio.to_thread(_check_sources, sources)
-    return revision(proof.hexdigest(), library)
+    library = await library_targets(session, new_series, targets, lock=lock)
+    await asyncio.to_thread(check_sources, sources)
+    return revision(proof.hexdigest(), library), approvals
 
 
 async def review_execution(
@@ -281,14 +315,14 @@ async def review_execution(
         requires_acquisition_confirmation=acquire,
         confirmation="",
     )
-    files = await _selection(session, job, plan, lock=lock)
+    files, approvals = await _selection(session, job, plan, lock=lock)
     signature = revision(
         key.user_id,
         key.key_id,
         row_digest(job),
         roots,
         files,
-        _effects(policy),
+        execution_effects(policy),
         plan.model_dump(mode="json"),
     )
     signer = URLSafeTimedSerializer(get_application_secret(), salt="api-v2-import-execution")
@@ -312,6 +346,20 @@ async def review_execution(
             "Approve only the effects listed in the preview.", "IMPORT_APPROVAL_REQUIRED", 422
         )
     await _confirm_exact(session, policy, plan)
+    # Confirmation replaces this private policy snapshot, unlike progress or log records.
+    job.ingest_policy_snapshot = {
+        **job.ingest_policy_snapshot,
+        "api_v2_execution": {
+            "owner": revision(job.id, job.created_at, key.user_id, key.key_id),
+            "effects": execution_effects(job),
+            "acquisition": acquire,
+            "files": approvals,
+            "series_ids": plan.series_ids,
+            "roots": roots,
+        },
+    }
+    await session.flush()
+    await session.refresh(job, ["updated_at"])
     return plan
 
 
@@ -334,7 +382,7 @@ async def _confirm_exact(session: AsyncSession, policy: ImportJob, plan: ImportE
     )
     if (
         confirmed.status != ImportJobStatus.IMPORTING
-        or _effects(confirmed) != _effects(policy)
+        or execution_effects(confirmed) != execution_effects(policy)
         or list(actual) != plan.file_ids
     ):
         raise conflict()

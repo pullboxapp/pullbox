@@ -71,6 +71,7 @@ def copy_retry_import_settings(original: Any, retry: Any) -> None:
     for field_name in _RETRY_RUNTIME_FIELDS:
         setattr(retry, field_name, getattr(original, field_name))
     retry.ingest_policy_snapshot = dict(original.ingest_policy_snapshot or {})
+    retry.ingest_policy_snapshot.pop("api_v2_execution", None)
     retry.file_handling_mode = getattr(
         original,
         "file_handling_mode",

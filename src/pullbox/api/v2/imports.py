@@ -16,11 +16,14 @@ from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.schemas.api_imports import (
     ConfirmExecution,
     ConfirmReview,
+    ImportControlPreview,
     ImportExecution,
     ImportRecord,
     ImportReview,
     ReviewRequest,
 )
+from pullbox.schemas.api_metadata import ControlApproval, MetadataControl
+from pullbox.services import api_import_controls as controls
 from pullbox.services import api_import_execution as execution
 from pullbox.services import api_import_review as review
 from pullbox.services.api_imports import job_records, require_job
@@ -86,7 +89,7 @@ async def confirm_import_execution(
 ) -> ImportRecord:
     try:
         plan = await execution.review_execution(session, job_id, key, body)
-        result = (await job_records(session, [await require_job(session, job_id)]))[0]
+        result = (await controls.records(session, [await require_job(session, job_id)], key))[0]
         await session.commit()
     except (ConfigurationError, ValidationError, IntegrityError, OSError, ValueError) as exc:
         await session.rollback()
@@ -101,3 +104,38 @@ async def confirm_import_execution(
     )
     import_task.trigger_import_execute(job_id)
     return result
+
+
+@router.post("/{job_id}/control/preview", openapi_extra=publish.schema)
+async def preview_import_control(
+    job_id: RecordId, session: DbSession, body: MetadataControl, key: Publisher, response: Response
+) -> ImportControlPreview:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        _, preview = await controls.review(session, job_id, key, body)
+    except (ConfigurationError, ValidationError, OSError, ValueError) as exc:
+        raise review.conflict() from exc
+    return preview
+
+
+@router.post("/{job_id}/control", openapi_extra=publish.schema)
+async def confirm_import_control(
+    job_id: RecordId, session: DbSession, body: ControlApproval, key: Publisher
+) -> ImportRecord:
+    try:
+        job = await controls.apply(session, job_id, key, body)
+        await import_task.commit_import_control(session, job)
+    except (ConfigurationError, ValidationError, IntegrityError, OSError, ValueError) as exc:
+        await session.rollback()
+        logger.info(
+            "import_api_control_blocked",
+            job_id=job_id,
+            action=body.action,
+            reason=type(exc).__name__,
+        )
+        raise review.conflict() from exc
+    logger.info("import_api_control_applied", job_id=job_id, action=body.action, actor=key.user_id)
+    if body.action == "resume":
+        import_task.trigger_import_resume(job_id)
+    await session.refresh(job)
+    return (await controls.records(session, [job], key))[0]

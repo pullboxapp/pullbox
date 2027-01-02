@@ -15,6 +15,7 @@ from pullbox.models.import_job import (
     ImportSourceType,
 )
 from pullbox.models.story_arc import ImportedStoryArcStatus
+from pullbox.schemas.api_metadata import ControlAction
 
 type ReviewAction = Literal[
     "select_series", "select_file", "select_arc", "dismiss", "dismiss_file", "archive", "restore"
@@ -63,6 +64,14 @@ class ImportRecord(BaseModel):
     file_counts: CountMap
     story_arc_counts: CountMap
     actions: list[ReviewAction]
+    controls: list[ControlAction] = Field(default_factory=list)
+
+
+class ImportControlPreview(BaseModel):
+    job: ImportRecord
+    action: ControlAction
+    effect: str
+    confirmation: str
 
 
 class SeriesRecord(BaseModel):

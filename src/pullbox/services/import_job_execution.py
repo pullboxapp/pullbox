@@ -8,9 +8,11 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 from sqlalchemy import select as sa_select
+from sqlalchemy import update
 
 from pullbox.core.exceptions import JobCancelledError, JobPausedError, NotFoundError
 from pullbox.models.import_job import (
+    ImportControlRequest,
     ImportedFile,
     ImportedFileStatus,
     ImportedSeries,
@@ -248,6 +250,22 @@ async def execute_import_job(
     if loaded_job is None:
         raise NotFoundError("ImportJob", job_id)
     job = loaded_job
+    if (job.ingest_policy_snapshot or {}).get("api_v2_execution"):
+        # Serialize the handoff with reviewed controls, including on SQLite. A late
+        # dispatch must not reopen a paused job or enter the legacy discard path.
+        claim = await session.scalar(
+            update(ImportJob)
+            .where(
+                ImportJob.id == job_id,
+                ImportJob.status == ImportJobStatus.IMPORTING,
+                ImportJob.control_request == ImportControlRequest.NONE,
+            )
+            .values(updated_at=ImportJob.updated_at)
+            .returning(ImportJob.id)
+        )
+        await session.refresh(job)
+        if claim is None:
+            return
     require_retained_import_destination(job)
 
     try:
