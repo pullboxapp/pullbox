@@ -40,6 +40,7 @@ from pullbox.services.import_referenced_sources import (
     load_mylar_reference_root_boundaries,
     validate_mylar_in_place_files,
 )
+from pullbox.services.import_scan_selection import STAMP, changed, verify_scan_selection
 from pullbox.services.import_story_arc_resolution import (
     StoryArcResolutionResult,
     resolve_staged_story_arc_entries,
@@ -197,6 +198,7 @@ async def run_import_scan_pipeline(
     runtime_revision_state: dict[str, int] = {"value": 0}
 
     try:
+        await verify_scan_selection(session, job)
         await reset_scan_artifacts(session, job)
 
         job.status = ImportJobStatus.SCANNING
@@ -1120,12 +1122,20 @@ async def _scan_collection_discovered_series(
         source_layout=SourceLayoutSpec.from_dict(dict(job.source_layout_snapshot or {})),
     )
     file_paths_mode = list(job.selected_file_paths or [])
+    reviewed = STAMP in (getattr(job, "ingest_policy_snapshot", None) or {})
+    if reviewed and not file_paths_mode:
+        raise changed()
 
     if file_paths_mode:
         selected_discovered = await scanner.scan_files(
             file_paths_mode,
             root_path=job.source_path,
         )
+        if reviewed:
+            discovered = [file.file_path for group in selected_discovered for file in group.files]
+            if sorted(discovered) != sorted(file_paths_mode):
+                raise changed()
+            await verify_scan_selection(session, job)
         series_found = len(selected_discovered)
         job.scan_total_files = sum(series.file_count for series in selected_discovered)
         job.scan_total_dirs = len({series.source_folder for series in selected_discovered})

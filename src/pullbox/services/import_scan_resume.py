@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from pullbox.models.import_job import ImportJobStatus
 from pullbox.schemas.import_job import ImportProgressEvent
 from pullbox.services.import_scan_resume_progress import emit_scan_resume_progress
+from pullbox.services.import_scan_selection import verify_scan_selection
 from pullbox.services.import_workflow_state import (
     SCAN_PROGRESS_ANALYZE_START,
     SCAN_PROGRESS_FILE_MATCH_START,
@@ -69,6 +70,7 @@ async def resume_import_scan_phase(
     now_utc: Callable[[], datetime] = _now_utc,
 ) -> None:
     """Resume a Step 2 scan from ANALYZING, MATCHING, or FILE_MATCHING."""
+    await verify_scan_selection(session, job)
     job_id = int(job.id)
     analyze_duration_ms = 0
     series_matching_duration_ms = 0

@@ -130,6 +130,8 @@ class PullboxSettings(BaseSettings):
     import_debug_item_delay_seconds: float = 0.4
     import_file_worker_count: int = 2
     import_scan_worker_count: int = Field(default=0, ge=0, le=16)
+    # API scans have no source locations until the operator explicitly opts in.
+    api_import_sources: dict[str, str] = Field(default_factory=dict, repr=False)
 
     # ── Scheduler ──────────────────────────────────────────────────────
     search_interval_hours: int = 6

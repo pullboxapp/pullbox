@@ -747,6 +747,58 @@ write embedded metadata.
 These operations do not replace a download, cancel a transfer, delete
 history or acquire a new copy.
 
+## Starting an Import scan
+
+API scanning is disabled by default. An operator can set the startup variable
+`PULLBOX_API_IMPORT_SOURCES` to a JSON object, for example
+`{"incoming":"/imports/new-comics"}`. Each value must name a dedicated,
+absolute source directory visible to Pullbox. Use a read-only mount where
+possible. An alias starts with a letter or digit and contains up to 64 ASCII
+letters, digits, hyphens or underscores. Do not expose broad parent folders.
+Keys cannot edit this list, browse the server or submit absolute paths.
+
+All three operations require `read`, `metadata:write` and `library:write`.
+They use the `/api/v2` prefix.
+
+1. GET `/imports/sources` for configured aliases only. An empty `sources`
+   list means no sources are configured. Listing does not test mounts.
+2. POST the exact selection to `/imports/scan/preview`. Use one to 200
+   distinct, known relative comic filenames with forward slashes. No directory
+   walks, hidden components, traversals, symlinks or duplicate file identities.
+   The files must pass the configured extension filter. The preview checks
+   source identity and root eligibility without launching matching.
+
+```json
+{
+  "source": "incoming",
+  "handling": "managed_copy",
+  "target_library_root_id": 7,
+  "files": ["Example (2024)/Example 001.cbz", "Example (2024)/Example 002.cbz"]
+}
+```
+
+3. Check the returned basenames and byte sizes in request order. For
+   `managed_copy`, choose an enabled managed destination from `/library/roots`.
+   For `in_place`, omit `target_library_root_id`; the source and files must
+   belong to one enabled root that permits referenced registrations.
+4. Within ten minutes, POST the same selection in the same order to
+   `/imports/scan/confirm` with the same key. Add `"confirmation": "<token>"`,
+   `"confirm": true` and `"confirm_provider_matching": true`. Confirmation
+   is single-use. Expiry, eviction or application restart requires a new preview.
+
+HTTP 202 queues one scan. Matching can contact configured metadata providers.
+Check `/imports/{job_id}/activity` or, after a lost response, check
+`/imports/collection` and history before taking further action. Do not
+automatically resubmit. HTTP 409 means to recheck active imports, source
+identity, root permissions and the selection before previewing again.
+The worker checks the selected files again; it never substitutes a folder scan.
+
+Success stops at `review`. No comic is copied, registered, converted or
+rewritten. Monitoring and acquisition stay off for the scan. Executing an
+import requires its own preview and approvals under the current settings.
+Mylar3, Story Arc placement, future layout changes and safety overrides are
+not supported by these scan endpoints.
+
 ## Import review
 
 Use `read` for existing import workspaces. These GETs read the local

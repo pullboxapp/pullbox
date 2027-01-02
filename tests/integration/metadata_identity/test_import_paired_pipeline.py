@@ -153,7 +153,7 @@ async def test_duplicate_selection_deduplicates_ids_without_comparing_json(ident
         )
 
 
-async def stage_pipeline_import(
+async def prepare_pipeline_import(
     factory,
     tmp_path,
     monkeypatch,
@@ -164,7 +164,7 @@ async def stage_pipeline_import(
     size_approval=False,
     legacy_pair=False,
 ):
-    """Stage disposable archives through a real scan for service, API and browser tests."""
+    """Prepare disposable archives, library roots and a local provider without scanning."""
     source_root = tmp_path / "source"
     source_folder = source_root / "Example (2024) [123]"
     source_folder.mkdir(parents=True)
@@ -306,21 +306,30 @@ async def stage_pipeline_import(
     monkeypatch.setattr(
         "pullbox.composition.services.build_import_service", AsyncMock(return_value=service)
     )
-    async with factory() as session:
-        job = await service.create_job(
-            session,
-            ImportJobCreate(
-                source_path=str(source),
-                source_type=source_type,
-                file_handling_mode=(
-                    ImportFileHandlingMode.IN_PLACE
-                    if in_place
-                    else ImportFileHandlingMode.MANAGED_COPY
-                ),
-                target_library_root_id=None if in_place else root.id,
-                mylar3_path_map_confirmed=source_type is ImportSourceType.MYLAR3,
+    return (
+        ImportJobCreate(
+            source_path=str(source),
+            source_type=source_type,
+            file_handling_mode=(
+                ImportFileHandlingMode.IN_PLACE if in_place else ImportFileHandlingMode.MANAGED_COPY
             ),
-        )
+            target_library_root_id=None if in_place else root.id,
+            mylar3_path_map_confirmed=source_type is ImportSourceType.MYLAR3,
+        ),
+        originals,
+        destination,
+        service,
+        provider,
+    )
+
+
+async def stage_pipeline_import(factory, tmp_path, monkeypatch, **options):
+    """Stage disposable archives through a real scan for service, API and browser tests."""
+    request, originals, destination, service, provider = await prepare_pipeline_import(
+        factory, tmp_path, monkeypatch, **options
+    )
+    async with factory() as session:
+        job = await service.create_job(session, request)
         job_id = job.id
         await session.commit()
         await service.start_scan(session, job_id)
