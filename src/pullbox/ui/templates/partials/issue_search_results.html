@@ -1,338 +1,73 @@
-{#- Interactive search results for an issue — loaded via HTMX into search modal. -#}
-{#- Expects: matched (list), rejected (list), issue (obj), search_time_ms (int) -#}
-{% set matched_count = matched|length %}
-{% set rejected_count = rejected|length %}
-{% set search_time_display = search_time_ms|duration_ms %}
-
-<div
-  id="issue-search-modal-stats"
-  {% if search_log_id %}data-search-log-id="{{ search_log_id }}"{% endif %}
-  data-testid="issue-search-results-summary"
-  class="issue-search-modal-stats"
-  x-show="!searching"
-  x-cloak
-  hx-swap-oob="outerHTML"
->
-  {% if matched_count or rejected_count %}
-    <span class="pill pill-success"><span class="font-semibold">{{ matched_count }}</span> matched</span>
-    <span class="pill pill-warning"><span class="font-semibold">{{ rejected_count }}</span> rejected</span>
-    <span class="pill pill-neutral">{{ search_time_display }}</span>
-  {% else %}
-    <span class="pill pill-neutral"><span class="font-semibold">0</span> results</span>
-    <span class="pill pill-neutral">{{ search_time_display }}</span>
-  {% endif %}
-</div>
-
-<div
-  id="issue-search-modal-footer-meta"
-  data-testid="issue-search-modal-footer-meta"
-  class="issue-search-modal-footer-meta"
-  hx-swap-oob="outerHTML"
->
-</div>
-
-{% if matched or rejected %}
-  <div
-    data-testid="issue-search-results"
-    class="issue-search-results-shell"
-    x-data="{
-      sortCol: '',
-      sortAsc: true,
-      sortBy(col) {
-        if (this.sortCol === col) {
-          this.sortAsc = !this.sortAsc;
-        } else {
-          this.sortCol = col;
-          this.sortAsc = col === 'title' || col === 'source' || col === 'method';
-        }
-        this.applySorting();
-      },
-      applySorting() {
-        const tbody = document.getElementById('issue-search-results-body');
-        if (!tbody) return;
-        const matchedRows = [...tbody.querySelectorAll('tr.matched-row')];
-        const rejectedRows = [...tbody.querySelectorAll('tr.rejected-row')];
-        const sortedRows = this.sortRows(matchedRows);
-        sortedRows.forEach((row) => tbody.appendChild(row));
-        rejectedRows.forEach((row) => tbody.appendChild(row));
-      },
-      sortRows(rows) {
-        const col = this.sortCol;
-        const asc = this.sortAsc;
-        const numericCols = ['confidence', 'size'];
-        return rows.sort((a, b) => {
-          let va = a.dataset[col] || '';
-          let vb = b.dataset[col] || '';
-          if (numericCols.includes(col)) {
-            va = parseFloat(va) || -1;
-            vb = parseFloat(vb) || -1;
-          } else {
-            va = va.toLowerCase();
-            vb = vb.toLowerCase();
-          }
-          if (va < vb) return asc ? -1 : 1;
-          if (va > vb) return asc ? 1 : -1;
-          return 0;
-        });
-      },
-      indicator(col) {
-        if (this.sortCol !== col) return '';
-        return this.sortAsc ? '▲' : '▼';
-      }
-    }"
-  >
-    <div
-      data-testid="issue-search-results-table"
-      class="issue-search-results-table-wrap downloads-table-wrap"
-    >
-      <table class="downloads-table issue-search-results-table">
-        <thead class="sticky top-0 z-10">
-          <tr>
-            <th class="w-[76px] cursor-pointer select-none hover:text-pb-text" @click="sortBy('confidence')">
-              Match <span class="issue-search-sort-indicator" x-text="indicator('confidence')"></span>
-            </th>
-            <th class="cursor-pointer select-none hover:text-pb-text" @click="sortBy('title')">
-              Release <span class="issue-search-sort-indicator" x-text="indicator('title')"></span>
-            </th>
-            <th class="w-[104px] cursor-pointer select-none hover:text-pb-text" @click="sortBy('source')">
-              Source <span class="issue-search-sort-indicator" x-text="indicator('source')"></span>
-            </th>
-            <th class="w-[76px] cursor-pointer select-none hover:text-pb-text" @click="sortBy('method')">
-              Method <span class="issue-search-sort-indicator" x-text="indicator('method')"></span>
-            </th>
-            <th class="w-[92px]">Coverage</th>
-            <th class="w-[112px]">Quality</th>
-            <th class="w-[72px] cursor-pointer select-none hover:text-pb-text" @click="sortBy('size')">
-              Size <span class="issue-search-sort-indicator" x-text="indicator('size')"></span>
-            </th>
-            <th class="w-[96px]">Route</th>
-            <th class="is-right w-[118px]">Action</th>
-          </tr>
-        </thead>
-        <tbody id="issue-search-results-body">
-          {% for item in matched %}
-            <tr
-              data-testid="issue-search-results-matched-row"
-              class="matched-row"
-              data-confidence="{% if item.confidence == 'high' %}3{% elif item.confidence == 'medium' %}2{% elif item.confidence == 'low' %}1{% else %}0{% endif %}"
-              data-title="{{ item.title }}"
-              data-source="{{ item.indexer_name }}"
-              data-method="{{ item.method }}"
-              data-size="{{ item.size_bytes or 0 }}"
-            >
-              <td>
-                <span class="pill{% if item.confidence == 'high' %} pill-success{% elif item.confidence == 'medium' or item.confidence == 'low' %} pill-warning{% else %} pill-muted{% endif %}">
-                  {{ item.confidence|capitalize }}
-                </span>
-              </td>
-              <td>
-                {% if item.info_url %}
-                  <a
-                    href="{{ item.info_url }}"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="issue-search-release-link tooltip-wrap"
-                    data-tooltip-auto
-                    data-tip-size="wide"
-                  >
-                    <span class="issue-search-release-title" data-tooltip-measure>{{ item.title }}</span>
-                  </a>
-                {% else %}
-                  <span class="tooltip-wrap" data-tooltip-auto data-tip-size="wide">
-                    <span class="issue-search-release-title" data-tooltip-measure>{{ item.title }}</span>
-                  </span>
-                {% endif %}
-                {% if item.match_details %}
-                  <div class="issue-search-release-match">
-                    {%- set _mt = item.match_details.match_type -%}
-                    {%- if _mt == 'exact' %}Exact match
-                    {%- elif _mt == 'alternate' %}Alternate name match
-                    {%- elif _mt == 'starts_with' %}Starts-with match
-                    {%- elif _mt == 'token_subset' %}Token subset match
-                    {%- elif _mt == 'token_set' %}Token set match
-                    {%- else %}Fuzzy match
-                    {%- endif %}
-                    · {{ (item.match_details.series_similarity * 100)|round|int }}% similarity
-                    {% if item.match_details.review_reason %}
-                      <div class="text-pb-warning">{{ item.match_details.review_reason }}</div>
-                    {% endif %}
-                  </div>
-                {% endif %}
-              </td>
-              <td>
-                <span class="downloads-mono-cell">{{ item.indexer_name }}</span>
-                {% if item.source_kind == 'direct' %}
-                  <div class="issue-search-release-match">Provider</div>
-                {% else %}
-                  <div class="issue-search-release-match">Indexer</div>
-                {% endif %}
-              </td>
-              <td><span class="pill{% if item.source_kind == 'direct' %} pill-info{% else %} pill-muted{% endif %}">{{ item.method }}</span></td>
-              <td>
-                {% if item.coverage %}
-                  <span class="pill pill-success">
-                    {% if item.coverage|length > 1 %}
-                      Pack: issues {{ item.coverage|join(', ') }}
-                    {% else %}
-                      Issue {{ item.coverage|join(', ') }}
-                    {% endif %}
-                  </span>
-                {% else %}
-                  <span class="pill pill-muted">Issue {{ issue.issue_number|issue_num(issue.issue_number_text|default(none)) }}</span>
-                {% endif %}
-              </td>
-              <td>
-                {% if item.format %}<span class="pill pill-info">{{ item.format|upper }}</span>{% endif %}
-                {% if item.quality %}<span class="pill pill-muted">{{ item.quality|capitalize }}</span>{% endif %}
-                {% if not item.format and not item.quality %}
-                  <span class="downloads-mono-cell">Score {{ item.quality_score }}</span>
-                {% endif %}
-                {% if item.is_torrent %}
-                  <div class="downloads-mono-cell">{{ item.seeders if item.seeders is not none else '-' }} / {{ item.leechers if item.leechers is not none else '-' }}</div>
-                {% endif %}
-              </td>
-              <td class="downloads-mono-cell">
-                {% if item.size_bytes %}{{ item.size_bytes|filesize }}{% else %}—{% endif %}
-              </td>
-              <td><span class="pill pill-muted">{{ item.preferred_route or 'Download client' }}</span></td>
-              <td
-                class="is-right"
-                x-data='window.issueSearchResultActions({
-                  issueId: {{ issue.id }},
-                  hasLibraryFile: {{ issue.has_library_file|default(false)|tojson }},
-                  seriesId: {{ issue.series_id }},
-                  csrfToken: {{ csrf_token|tojson }},
-                  searchLogId: {{ search_log_id|default(none)|tojson }},
-                  releaseSelection: {{ release_selection|default(none)|tojson }}
-                })'
-              >
-                <div class="issue-search-action-row">
-                  <button
-                    {% if item.download_url %}data-url="{{ item.download_url }}"{% endif %}
-                    {% if item.direct_attempt_id %}data-direct-attempt="{{ item.direct_attempt_id }}"{% endif %}
-                    data-indexer="{{ item.indexer_name }}"
-                    {% if item.indexer_id %}data-indexer-id="{{ item.indexer_id }}"{% endif %}
-                    data-title="{{ item.title }}"
-                    data-torrent="{{ item.is_torrent|lower }}"
-                    data-size="{{ item.size_bytes or 0 }}"
-                    @click="grabRelease($el)"
-                    :class="grabbing ? 'opacity-50 cursor-wait' : (blocked ? 'opacity-30 cursor-not-allowed' : 'cursor-pointer')"
-                    :disabled="blocked || grabbing || grabBusy"
-                    class="chip-btn chip-btn-sm chip-btn-info"
-                  >
-                    <svg x-show="!grabbing" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
-                    </svg>
-                    <svg x-show="grabbing" x-cloak class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
-                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
-                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                    </svg>
-                    Grab
-                  </button>
-                  <button
-                    x-show="!blocked"
-                    data-block-title="{{ item.title }}"
-                    @click="blockRelease($el)"
-                    :class="blocking ? 'opacity-50 cursor-wait' : 'cursor-pointer'"
-                    class="chip-btn chip-btn-sm chip-btn-error cursor-pointer"
-                  >
-                    <svg class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/>
-                    </svg>
-                    Block
-                  </button>
-                  <span x-show="blocked" x-cloak class="pill pill-error opacity-60">Blocked</span>
-                </div>
-              </td>
-            </tr>
-          {% endfor %}
-
-          {% for item in rejected %}
-            <tr data-testid="issue-search-results-rejected-row" class="rejected-row issue-search-rejected-row">
-              <td><span class="pill pill-muted">Rejected</span></td>
-              <td>
-                <span class="tooltip-wrap" data-tooltip-auto data-tip-size="wide">
-                  <span class="issue-search-release-title issue-search-release-title-muted" data-tooltip-measure>{{ item.title }}</span>
-                </span>
-                <div class="issue-search-release-match">{{ item.rejection_reason }}</div>
-              </td>
-              <td class="downloads-mono-cell">{{ item.indexer_name }}</td>
-              <td><span class="pill pill-muted opacity-60">{{ item.method }}</span></td>
-              <td>
-                {% if item.coverage %}
-                  <span class="pill pill-muted opacity-60">
-                    {% if item.coverage|length > 1 %}
-                      Pack: issues {{ item.coverage|join(', ') }}
-                    {% else %}
-                      Issue {{ item.coverage|join(', ') }}
-                    {% endif %}
-                  </span>
-                {% else %}—{% endif %}
-              </td>
-              <td>
-                {% if item.format %}<span class="pill pill-muted opacity-60">{{ item.format|upper }}</span>{% endif %}
-                {% if item.quality %}<span class="pill pill-muted opacity-60">{{ item.quality|capitalize }}</span>{% endif %}
-                {% if not item.format and not item.quality %}—{% endif %}
-                {% if item.is_torrent %}
-                  <div class="downloads-mono-cell">{{ item.seeders if item.seeders is not none else '-' }} / {{ item.leechers if item.leechers is not none else '-' }}</div>
-                {% endif %}
-              </td>
-              <td class="downloads-mono-cell">{% if item.size_bytes %}{{ item.size_bytes|filesize }}{% else %}—{% endif %}</td>
-              <td><span class="pill pill-muted opacity-60">{{ item.preferred_route or 'Download client' }}</span></td>
-              <td
-                class="is-right"
-                x-data='window.issueSearchResultActions({
-                  issueId: {{ issue.id }},
-                  hasLibraryFile: {{ issue.has_library_file|default(false)|tojson }},
-                  seriesId: {{ issue.series_id }},
-                  csrfToken: {{ csrf_token|tojson }},
-                  searchLogId: {{ search_log_id|default(none)|tojson }},
-                  releaseSelection: {{ release_selection|default(none)|tojson }}
-                })'
-              >
-                <div class="issue-search-action-row">
-                  <button
-                    {% if item.download_url %}data-url="{{ item.download_url }}"{% endif %}
-                    {% if item.direct_attempt_id %}data-direct-attempt="{{ item.direct_attempt_id }}"{% endif %}
-                    data-indexer="{{ item.indexer_name }}"
-                    {% if item.indexer_id %}data-indexer-id="{{ item.indexer_id }}"{% endif %}
-                    data-title="{{ item.title }}"
-                    data-torrent="{{ item.is_torrent|lower }}"
-                    data-size="{{ item.size_bytes or 0 }}"
-                    data-rejection-reason="{{ item.rejection_reason }}"
-                    @click="grabRejectedRelease($el)"
-                    :disabled="grabbing || grabBusy"
-                    :class="grabbing ? 'opacity-50 cursor-wait' : 'cursor-pointer'"
-                    class="chip-btn chip-btn-sm chip-btn-warning"
-                  >
-                    <svg x-show="!grabbing" class="w-3 h-3" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m0 3.75h.007v.008H12V16.5zM10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
-                    </svg>
-                    <svg x-show="grabbing" x-cloak class="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
-                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>
-                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                    </svg>
-                    Grab anyway
-                  </button>
-                </div>
-              </td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+{% from "components/issue_search_actions.html" import release_button, block_button %}
+{# Both HTTP and Direct Connect deliver inert batches. Only the workspace mounts controls. #}
+<section data-testid="issue-search-results" data-search-batch {% if search_log_id %}data-search-log-id="{{ search_log_id }}"{% endif %}
+         {% if partial %}data-partial{% endif %} data-search-ms="{{ search_time_ms }}">
+  <span data-testid="issue-search-results-summary">
+    <span>{{ rows|rejectattr('rejected')|list|length }}</span> matched ·
+    <span>{{ rows|selectattr('rejected')|list|length }}</span> rejected · {{ search_time_ms }}ms
+  </span>
+  {% for failure in failures %}
+    <div data-failure>
+      <span>{{ failure.name }} {% if failure.code == "zero_hubs" %}has no open hubs. Open AirDC++ to check your hub connections.{% elif failure.code == "timeout" %}did not respond.{% else %}returned incomplete results.{% endif %}</span>
+      {% if search_log_id and failure.retry %}
+        <button type="button" class="btn-ghost btn-sm" data-retry-source="{{ failure.retry }}"
+                data-retry-log-id="{{ search_log_id }}">Retry {{ failure.name }}</button>
+      {% endif %}
     </div>
-  </div>
-{% else %}
-  <div
-    data-testid="issue-search-results-empty-state"
-    class="issue-search-empty-state"
-  >
-    <svg class="issue-search-empty-icon" fill="none" stroke="currentColor" stroke-width="1.5" viewBox="0 0 24 24" aria-hidden="true">
-      <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
-    </svg>
-    <p class="issue-search-empty-title">No results found</p>
-    <p class="issue-search-empty-copy">
-      No releases matched this issue across configured search sources. Try again later or check your search settings.
-    </p>
-  </div>
-{% endif %}
+  {% endfor %}
+  {% if not rows %}
+    <p data-testid="issue-search-results-empty-state">No results found from configured search sources.</p>
+  {% endif %}
+  <template data-search-rows>
+    {% for row in rows %}
+      {% set item = row.item %}
+      {% set kind = 'rejected' if row.rejected else 'matched' %}
+      {% set details = item.match_details or {} %}
+      <tr data-testid="issue-search-{{ 'dc' if dc else 'results' }}-{{ kind }}-row"
+          data-group="{{ 'rejected' if row.rejected else 'matches' }}" data-row-key="{{ row.key }}"
+          data-sort-values='{{ row.sort_values|tojson }}'>
+        <td>
+          {% if row.rejected %}
+            <span class="pill pill-muted">Rejected</span>
+            {% if row.confidence %}<small>{{ row.confidence|capitalize }}</small>{% endif %}
+          {% elif row.confidence %}<span class="pill {{ 'pill-success' if row.confidence == 'high' else 'pill-warning' }}">{{ row.confidence|capitalize }}</span>
+          {% else %}—{% endif %}
+        </td>
+        <th scope="row">
+          <button type="button" class="issue-title" data-inspect aria-expanded="false">{{ row.title }}</button>
+          {% if row.reason %}<small>{{ row.reason }}</small>{% endif %}
+          <template data-inspector-content>
+            <h3>{{ row.title }}</h3>
+            {% if row.reason %}<p>{{ row.reason }}</p>{% endif %}
+            <dl>
+              <dt>Source</dt><dd>{{ row.source }} · {{ row.method }}</dd>
+              <dt>Coverage</dt><dd>{{ row.coverage }}</dd>
+              {% if row.confidence %}<dt>Confidence</dt><dd>{{ row.confidence|capitalize }}</dd>{% endif %}
+              {% if details.match_type %}<dt>Match</dt><dd>{{ details.match_type|replace('_', ' ')|capitalize }}{% if details.series_similarity is number %} · {{ (details.series_similarity * 100)|round|int }}% similarity{% endif %}</dd>{% endif %}
+              {% if details.parsed_series %}<dt>Parsed series</dt><dd>{{ details.parsed_series }}{% if details.parsed_year %} ({{ details.parsed_year }}){% endif %}</dd>{% endif %}
+              {% if item.quality_score is number %}<dt>Quality score</dt><dd>{{ item.quality_score|round(1) }}</dd>{% endif %}
+              <dt>Size</dt><dd>{{ row.size|filesize if row.size is not none else 'Unknown' }}</dd>
+              {% if item.age_days is number %}<dt>Age</dt><dd>{{ item.age_days }} days</dd>{% endif %}
+              {% if dc %}<dt>Sources</dt><dd>{{ item.source_count }}</dd><dt>Available slots</dt><dd>{{ item.free_slots }} / {{ item.total_slots }}</dd><dt>Content</dt><dd>TTH …{{ item.tth[-6:] }}</dd>{% endif %}
+              <dt>Route</dt><dd>{{ item.preferred_route or ('AirDC++' if dc else 'Pullbox direct downloads' if item.source_kind == 'direct' else 'Download client') }}</dd>
+            </dl>
+            {% if item.info_url %}<a href="{{ item.info_url }}" target="_blank" rel="noopener noreferrer">Release page</a>{% endif %}
+            <div class="issue-review-controls">{{ block_button(row.action) }}</div>
+          </template>
+        </th>
+        <td>{{ row.source }}</td>
+        <td>{{ row.method }}</td>
+        <td>{{ row.coverage }}</td>
+        <td>{% if item.format or item.quality %}{{ item.format|default('', true)|upper }} {{ item.quality|default('', true)|capitalize }}
+            {% elif item.quality_score is number %}Score {{ item.quality_score|round|int }}{% else %}—{% endif %}</td>
+        <td class="is-right downloads-mono-cell">{{ row.size|filesize if row.size is not none else '—' }}</td>
+        <td class="is-right downloads-mono-cell">
+          {% if dc %}{{ item.free_slots }} / {{ item.total_slots }} slots
+          {% elif item.is_torrent %}{{ item.seeders if item.seeders is not none else '—' }} / {{ item.leechers if item.leechers is not none else '—' }} <small>Seeds / leechers</small>
+          {% elif item.age_days is number %}{{ item.age_days }}d old{% else %}—{% endif %}
+        </td>
+        <td class="is-right">{{ release_button(row.action) }}</td>
+      </tr>
+    {% endfor %}
+  </template>
+</section>

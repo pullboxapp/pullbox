@@ -8,6 +8,7 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.e2e.issue_search_batch import batch_html, release
 from tests.e2e.pages.issue_detail import IssueDetailPage
 
 _READER_PAGE_PNG = base64.b64decode(
@@ -1474,39 +1475,13 @@ class TestIssueDetailPage:
         issue = IssueDetailPage(authed_page, seeded_server)
         issue.goto(8)
 
-        authed_page.evaluate("() => { window.pbConfirm = async () => true; }")
-
-        authed_page.route(
-            "**/htmx/issues/8/search-results",
-            lambda route: route.fulfill(
-                status=200,
-                content_type="text/html",
-                body="""
-<div data-testid="issue-search-results">
-  <table class="downloads-table issue-search-results-table">
-    <tbody id="issue-search-results-body">
-      <tr>
-        <td class="is-right" x-data="{ grabbing: false, blocking: false, blocked: false, blockRelease(btn) { if (this.grabbing || this.blocking || this.blocked) return; pbConfirm({ title: 'Block Release', message: 'Add this release to the blocklist? It won\\'t appear in future search results.', confirmText: 'Block' }).then((ok) => { if (!ok) return; this.blocking = true; fetch('/api/v1/blocklist', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': 'test-csrf' }, body: JSON.stringify({ release_title: btn.dataset.blockTitle, series_id: 3, issue_id: 8 }) }).then((response) => response.json().catch(() => ({})).then((data) => ({ response, data }))).then(({ response, data }) => { const detail = data.detail?.error?.message || data.detail || data.error?.message || ''; const alreadyBlocked = response.status === 409 && String(detail).toLowerCase().includes('already in blocklist'); if (!response.ok && !alreadyBlocked) { throw new Error(detail || 'Failed to block release.'); } this.blocked = true; }).finally(() => { this.blocking = false; }); }); } }">
-          <div class="issue-search-action-row">
-            <button
-              x-show="!blocked"
-              data-block-title="Saga.018.2026.Digital.Zone-Empire"
-              @click="blockRelease($el)"
-              class="chip-btn chip-btn-sm chip-btn-error cursor-pointer"
-            >
-              Block
-            </button>
-            <span x-show="blocked" x-cloak class="pill pill-error opacity-60">Blocked</span>
-          </div>
-        </td>
-      </tr>
-    </tbody>
-  </table>
-</div>
-""",
-            ),
+        results = batch_html(
+            release(issue_id=8, series_id=3, title="Saga.018.2026.Digital.Zone-Empire")
         )
-
+        authed_page.route(
+            "**/htmx/issues/8/search-results*",
+            lambda route: route.fulfill(content_type="text/html", body=results),
+        )
         authed_page.route(
             "**/api/v1/blocklist",
             lambda route: route.fulfill(
@@ -1535,8 +1510,12 @@ class TestIssueDetailPage:
 
         issue.run_manual_search()
 
+        issue.search_region.locator("[data-inspect]").first.click()
+        block = issue.search_region.locator("[data-block-title]").first
+        block.click()
+        confirm = authed_page.locator("#pb-confirm-dialog")
         with authed_page.expect_request("**/api/v1/blocklist") as request_info:
-            issue.search_region.locator("button", has_text="Block").first.click()
+            confirm.get_by_role("button", name="Block", exact=True).click()
 
         payload = json.loads(request_info.value.post_data or "{}")
         assert payload == {
@@ -1544,72 +1523,82 @@ class TestIssueDetailPage:
             "series_id": 3,
             "issue_id": 8,
         }
-        issue.search_region.locator("text=Blocked").first.wait_for(state="visible", timeout=5000)
+        expect(issue.search_region.locator("[data-acquisition-message]")).to_have_text(
+            "Release blocked."
+        )
+        expect(issue.search_region.locator("[data-inspect]")).to_have_count(0)
 
-    def test_manual_search_modal_opens_without_disturbing_shell(
-        self,
-        authed_page,
-        seeded_server: str,  # type: ignore[no-untyped-def]
+    def test_manual_search_page_returns_to_the_originating_issue(
+        self, authed_page, seeded_server: str
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
         issue.goto(1)
-
+        trigger = authed_page.get_by_test_id("issue-action-manual-search")
+        expect(trigger).to_have_attribute("href", "/issues/1/search?origin=issue")
         issue.run_manual_search()
+        expect(authed_page).to_have_url(f"{seeded_server}/issues/1/search?origin=issue")
+        expect(issue.search_region).to_be_visible()
+        expect(issue.page_shell).to_have_count(0)
+        expect(issue.footer).to_be_visible()
+        issue.return_from_search()
+        expect(issue.page_shell).to_be_visible()
+        expect(issue.hero).to_be_visible()
+        expect(trigger).to_be_focused()
 
-        assert issue.page_shell.is_visible()
-        assert issue.hero.is_visible()
-        assert issue.search_region.is_visible()
+    @pytest.mark.parametrize("origin", ["/issues/2", "/series/1"])
+    def test_manual_search_returns_to_active_download_when_search_is_unavailable(
+        self, authed_page, seeded_server: str, origin: str
+    ) -> None:
+        # The queued issue no longer has its Manual search control.
+        authed_page.goto(f"{seeded_server}{origin}#issue-search-origin-2")
+        expect(authed_page.get_by_role("link", name="View download", exact=True)).to_be_focused()
 
     def test_tab_switch_preserves_active_issue_manual_search(
-        self,
-        authed_page,
-        seeded_server: str,  # type: ignore[no-untyped-def]
+        self, authed_page, seeded_server: str
     ) -> None:
         issue = IssueDetailPage(authed_page, seeded_server)
         issue.goto(1)
-
+        searches = []
+        authed_page.on(
+            "request",
+            lambda req: searches.append(req.url) if "/search-results" in req.url else None,
+        )
         issue.run_manual_search()
         issue.round_trip_tab_visibility()
-
-        assert issue.page_shell.is_visible()
-        assert issue.hero.is_visible()
-        assert issue.search_region.is_visible()
-        assert issue.search_results.is_visible() or issue.search_results_empty_state.is_visible()
+        expect(issue.search_region).to_be_visible()
+        expect(issue.search_results).to_be_visible()
         assert (
             authed_page.locator("#content").first.get_attribute("data-detail-history-hidden")
             is None
         )
-        assert issue.search_results.is_visible() or issue.search_results_empty_state.is_visible()
-        assert authed_page.locator("[data-testid='issue-search-modal-footer-close']").is_visible()
-        assert issue.footer.is_visible()
+        expect(authed_page.get_by_test_id("issue-search-back")).to_be_visible()
+        expect(issue.footer).to_be_visible()
+        issue.return_from_search()
+        expect(issue.page_shell).to_be_visible()
+        expect(issue.footer).to_be_visible()
+        assert len(searches) == 1
 
-        issue.close_manual_search()
-
-        assert issue.page_shell.is_visible()
-        assert issue.footer.is_visible()
-
-    def test_manual_search_modal_fits_action_controls_without_clipping(
-        self,
-        authed_page,
-        seeded_server: str,  # type: ignore[no-untyped-def]
+    def test_manual_search_page_fits_action_controls_without_clipping(
+        self, authed_page, seeded_server: str
     ) -> None:
         authed_page.set_viewport_size({"width": 1600, "height": 1200})
+        results = batch_html(release(owned=True))
+        authed_page.route(
+            "**/htmx/issues/1/search-results*",
+            lambda route: route.fulfill(content_type="text/html", body=results),
+        )
         issue = IssueDetailPage(authed_page, seeded_server)
         issue.goto(1)
-
         issue.run_manual_search()
-
-        modal_box = issue.search_region.locator(".issue-search-modal-panel").first.bounding_box()
-        action_rows = issue.search_results.locator(".issue-search-action-row")
-
-        assert modal_box is not None
-        assert modal_box["width"] >= 1180
-        if action_rows.count() > 0:
-            action_box = action_rows.first.bounding_box()
+        page_box = issue.search_region.bounding_box()
+        assert page_box is not None
+        assert page_box["width"] >= 1180
+        actions = issue.search_results.locator("[data-release-action]:visible")
+        expect(actions).to_have_count(1)
+        for action in actions.all():
+            action_box = action.bounding_box()
             assert action_box is not None
-            assert (action_box["x"] + action_box["width"]) <= (
-                modal_box["x"] + modal_box["width"] - 12
-            )
+            assert action_box["x"] + action_box["width"] <= page_box["x"] + page_box["width"]
 
     def test_skipped_issue_can_be_marked_wanted_from_detail_page(
         self,

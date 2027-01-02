@@ -44,12 +44,12 @@ def source_warnings(details: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def safe_queries(details: dict[str, Any]) -> list[dict[str, Any]]:
-    # Provider exception messages can contain entire request URLs.
+    # Keep transport errors and internal retry IDs out of the public diagnostics.
     return [
         {
             **query,
             "indexers": [
-                {k: v for k, v in row.items() if k != "error"}
+                {k: v for k, v in row.items() if k not in ("error", "config_id")}
                 for row in query.get("indexers") or []
             ],
         }
@@ -124,7 +124,7 @@ def set_best(details: dict[str, Any], best: dict[str, object]) -> None:
     details["best_match"] = best
 
 
-def add_dc_snapshot(details: dict[str, Any], dc: DcSearchOutcome) -> None:
+def add_dc_snapshot(details: dict[str, Any], dc: DcSearchOutcome, *, manual: bool = False) -> None:
     matched, rejected = len(dc.matched), len(dc.rejected)
     details["source_counts"]["dc"] = {
         "found": matched + rejected,
@@ -149,6 +149,15 @@ def add_dc_snapshot(details: dict[str, Any], dc: DcSearchOutcome) -> None:
     ]
     if dc.partial and not problems:
         problems.append({"kind": "dc", "source": "AirDC++", "code": "partial"})
+    if manual and problems:
+        details["retry_sources"] = {
+            **details.get("retry_sources", {}),
+            **{
+                f"dc:{c.client_config_id}": c.client_name
+                for c in dc.client_summaries
+                if c.status != "completed"
+            },
+        }
     details["source_warnings"] = warnings + problems
     if not details.get("best_match") and dc.matched:
         first = dc.matched[0]
@@ -186,7 +195,7 @@ async def record_dc_stream(
         "rejected_count": log.results_rejected,
     }
     details.setdefault("source_warnings", source_warnings(details))
-    add_dc_snapshot(details, dc)
+    add_dc_snapshot(details, dc, manual=True)
     best = details.get("best_match") or {}
     return await session.scalar(
         update(SearchLog)

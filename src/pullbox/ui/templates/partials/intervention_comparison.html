@@ -1,3 +1,4 @@
+{% from "components/issue_search_link.html" import issue_search_link with context %}
 {% set fields = [
   ('series', 'Series'), ('issue', 'Issue'), ('volume', 'Volume'),
   ('run', 'Series start'), ('year', 'Year'), ('type', 'Publication'),
@@ -33,10 +34,7 @@
       {% endif %}
     </div>
     {% if not history_detail and pm.issue_id %}
-    <form method="get" action="/issues/{{ pm.issue_id }}" hx-boost="false">
-      <input type="hidden" name="replacement" value="search">
-      <button type="submit" class="btn-ghost btn-sm">Find another result</button>
-    </form>
+    <a class="btn-ghost btn-sm" {{ issue_search_link(pm.issue_id, "intervention") }}>Find alternative</a>
     {% endif %}
   </div>
   <div class="col-span-2 overflow-hidden rounded-xl border border-pb-border bg-pb-card">

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -12,6 +13,7 @@ from playwright.sync_api import expect
 from pullbox.providers.download.nzbget import NZBGetClient
 from tests.e2e.accessibility import assert_no_axe_violations
 from tests.e2e.conftest import run_htmx_ajax_and_wait, wait_for_htmx
+from tests.e2e.download_history_seed import seed_history_pages
 from tests.e2e.pages.downloads import DownloadsPage
 
 pytestmark = pytest.mark.e2e
@@ -1146,53 +1148,114 @@ class TestDownloadsPage:
         assert hovered_after == expected_hover_bg
         assert sibling_after == sibling_before
 
-    def test_downloads_history_headers_match_queue_header_contract(
-        self,
-        authed_page,
-        seeded_server: str,  # type: ignore[no-untyped-def]
-    ) -> None:
+    @pytest.mark.parametrize(
+        ("field", "key", "sort", "label", "direction"),
+        [
+            ("title", "Enter", "title", "Release", "ascending"),
+            ("size", "Space", "-size", "Size", "descending"),
+        ],
+    )
+    def test_history_keyboard_sort_from_filtered_page_two(
+        self, authed_page, seeded_server, live_server, field, key, sort, label, direction
+    ) -> None:  # type: ignore[no-untyped-def]
+        page = authed_page
+        downloads = DownloadsPage(page, seeded_server)
+        filters = dict(tab="history", status="failed", client="sabnzbd", search="Flash + 東京")
+        with seed_history_pages(live_server) as ids:
+            page.goto(f"{seeded_server}/downloads?{urlencode(filters)}&page=2")
+            rows = downloads.history_table.locator("tr[id^='history-item-']")
+            expect(rows).to_have_count(1)
+            expect(rows).to_have_attribute("id", f"history-item-{ids[0]}")
+            shell = downloads.content.element_handle()
+            dock = page.get_by_test_id("page-footer-dock")
+            height = dock.evaluate("node => node.offsetHeight")
+            requests = []
+            page.on(
+                "request",
+                lambda req: (
+                    requests.append(req) if urlsplit(req.url).path == "/downloads" else None
+                ),
+            )
+            control = page.get_by_test_id(f"downloads-history-sort-{field}")
+            expect(control).to_be_visible()
+            control.focus()
+            expect(control).to_be_focused()
+            with page.expect_response(lambda r: urlsplit(r.url).path == "/downloads", timeout=5000):
+                page.keyboard.press(key)
+            wait_for_htmx(page)
+            expected = {k: [v] for k, v in {**filters, "sort": sort}.items()}
+            assert len(requests) == 1
+            assert requests[0].headers["hx-target"] == "downloads-history-results"
+            assert parse_qs(urlsplit(requests[0].url).query) == expected
+            assert parse_qs(urlsplit(page.url).query) == expected
+            expect(rows).to_have_count(25)
+            expect(rows.first).to_have_attribute("id", f"history-item-{ids[0]}")
+            expect(control).to_be_focused(timeout=1500)
+            expect(downloads.history_table.locator("th[aria-sort]")).to_have_text(label)
+            expect(downloads.history_table.locator("th[aria-sort]")).to_have_attribute(
+                "aria-sort", direction
+            )
+            expect(page.locator("#downloads-history-sort-input")).to_have_value(sort)
+            assert shell and shell.evaluate("node => node.isConnected")
+            expect(dock).to_have_count(1)
+            expect(dock).to_contain_text("26 records")
+            assert dock.evaluate("el => el.offsetHeight") == height
+            assert dock.evaluate("el => el.scrollWidth <= el.clientWidth")
+            downloads.switch_tab("queue")
+            expect(downloads.queue_panel).to_be_visible()
+
+    def test_history_navigation_restores_accepted_filters(
+        self, authed_page, seeded_server: str
+    ) -> None:  # type: ignore[no-untyped-def]
+        page = authed_page
+        downloads = DownloadsPage(page, seeded_server)
+        page.goto(f"{seeded_server}/downloads?tab=history&sort=-size")
+        search = downloads.history_search_input
+        search.fill("Batman")
+        page.wait_for_url("**search=Batman*", timeout=4000)
+        wait_for_htmx(page)
+        downloads.select_dropdown_option("downloads-history-filter-status", "completed")
+        page.wait_for_url("**status=completed*", timeout=4000)
+        wait_for_htmx(page)
+        length = page.evaluate("history.length")
+        page.go_back()
+        expect(search).to_have_value("Batman", timeout=1500)
+        expect(downloads.dropdown("downloads-history-filter-status")).to_have_attribute(
+            "data-dropdown-value", ""
+        )
+        page.go_forward()
+        expect(search).to_have_value("Batman")
+        expect(downloads.dropdown("downloads-history-filter-status")).to_have_attribute(
+            "data-dropdown-value", "completed"
+        )
+        expect(page.locator("#downloads-history-sort-input")).to_have_value("-size")
+        expect(downloads.history_table.locator("th[aria-sort=descending]")).to_have_text("Size")
+        assert page.evaluate("history.length") == length
+
+    def test_history_uses_shared_sort_header_geometry(
+        self, authed_page, seeded_server: str
+    ) -> None:  # type: ignore[no-untyped-def]
         downloads = DownloadsPage(authed_page, seeded_server)
-        downloads.goto()
-
-        queue_header = authed_page.locator(
-            "[data-testid='downloads-content'] table.downloads-table thead th"
-        ).nth(1)
-
-        downloads.switch_tab("history")
-
-        history_header = authed_page.locator("[data-testid='downloads-history-sort-title']").first
-
-        queue_style = queue_header.evaluate(
-            """
-            node => {
-              const style = window.getComputedStyle(node);
-              return {
-                fontFamily: style.fontFamily,
-                fontSize: style.fontSize,
-                fontWeight: style.fontWeight,
-                letterSpacing: style.letterSpacing,
-                textTransform: style.textTransform,
-              };
-            }
-            """
+        downloads.goto("history")
+        table = downloads.history_table
+        release = table.get_by_test_id("downloads-history-sort-title")
+        expect(release).to_have_css("text-transform", "none", timeout=1000)
+        expect(release).to_have_css("font-size", "13px")
+        expect(release).to_have_css("line-height", "18px")
+        expect(release).to_have_css("font-weight", "600")
+        expect(release).to_have_css("min-height", "40px")
+        expect(table.locator("th[aria-sort='descending']")).to_have_text("Updated")
+        expect(table.get_by_role("button", name="Updated, sort ascending")).to_be_visible()
+        assert release.evaluate("el => el.offsetWidth === el.parentElement.clientWidth")
+        assert table.locator("thead button").evaluate_all(
+            "buttons => buttons.length === 6 && buttons.every(b => b.scrollWidth <= b.clientWidth)"
         )
-        history_style = history_header.evaluate(
-            """
-            node => {
-              const style = window.getComputedStyle(node);
-              return {
-                fontFamily: style.fontFamily,
-                fontSize: style.fontSize,
-                fontWeight: style.fontWeight,
-                letterSpacing: style.letterSpacing,
-                textTransform: style.textTransform,
-              };
-            }
-            """
+        expect(table.locator("tbody td:nth-child(6)").first).to_have_css(
+            "white-space", "nowrap", timeout=1000
         )
-
-        assert history_style == queue_style
-        assert history_style["textTransform"] == "uppercase"
+        assert table.locator("thead th").evaluate_all(
+            "cells => new Set(cells.map(c => getComputedStyle(c).borderBottom)).size === 1"
+        )
 
     def test_downloads_headers_match_series_table_header_contract(
         self,

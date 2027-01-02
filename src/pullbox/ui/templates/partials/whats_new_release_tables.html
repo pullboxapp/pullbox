@@ -1,3 +1,4 @@
+{% from "components/issue_search_link.html" import issue_search_link with context %}
 {% from "components/mission_control_table.html" import mission_control_table %}
 {% set active_sort = sort | default("release") %}
 {% set active_sort_field = active_sort[1:] if active_sort.startswith("-") else active_sort %}
@@ -152,11 +153,11 @@
                 <div class="mt-1 flex flex-wrap items-center justify-end gap-2">
                   <span data-testid="whats-new-issue-state" class="badge {{ 'badge-success' if release.local_issue.state == 'owned' else 'badge-muted' }}">{{ release.local_issue.label }}</span>
                   {% if release.local_issue.issue_id %}
-                  <a data-testid="whats-new-local-issue" class="btn-ghost btn-sm whitespace-nowrap" href="/issues/{{ release.local_issue.issue_id }}" aria-label="View issue {{ release.issue_number }}{% if release.series and release.series.title %} of {{ release.series.title }}{% endif %}">View issue</a>
+                  <a data-testid="whats-new-local-issue" {% if not release.grab_selection %}data-issue-search-origin="{{ release.local_issue.issue_id }}"{% endif %} class="btn-ghost btn-sm whitespace-nowrap" href="/issues/{{ release.local_issue.issue_id }}" aria-label="View issue {{ release.issue_number }}{% if release.series and release.series.title %} of {{ release.series.title }}{% endif %}">View issue</a>
                   {% endif %}
                   {% if release.grab_selection %}
-                  <button type="button" class="btn-primary btn-sm" data-testid="whats-new-grab"
-                          @click='$dispatch("open-search", { issueId: {{ release.local_issue.issue_id }}, issueNum: {{ release.issue_number|tojson }}, seriesTitle: {{ release.series.title|tojson }}, seriesYear: {{ release.series.start_year|default(none)|tojson }}, releaseSelection: {{ release.grab_selection|tojson }}, trigger: $el })'>Grab</button>
+                  <a class="btn-primary btn-sm" data-testid="whats-new-grab"
+                     {{ issue_search_link(release.local_issue.issue_id, "whats-new", release.grab_selection) }}>Manual search</a>
                   {% endif %}
                 </div>
                 {% endif %}

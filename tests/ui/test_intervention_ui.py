@@ -353,6 +353,7 @@ async def test_review_comparison_distinguishes_saved_search_from_legacy_rows(cli
     response = await client.get("/intervention")
     assert response.status_code == 200
     assert response.text.count("Expected") == response.text.count("Detected") == 2
+    assert response.text.count(">Find alternative</a>") == 2
     assert 'data-testid="intervention-comparison-' + str(second) + '"' in response.text
     assert (
         "Original name" in response.text and "&lt;script&gt;Title&lt;/script&gt;" in response.text
@@ -431,7 +432,10 @@ async def test_partial_issue_recovery_offers_replacement_not_metadata_review(
     response = await client.get("/intervention?tab=recovery")
     assert response.status_code == 200
     assert "Incomplete copy: replacement needed" in response.text
-    assert f'href="/issues/{issue_id}?replacement=search"' in response.text
+    assert (
+        f'href="/issues/{issue_id}/search?origin=intervention&amp;return_query=tab%3Drecovery"'
+        in response.text
+    )
     assert f'href="/issues/{issue_id}?replacement=import"' in response.text
     assert "Find complete copy" in response.text
     assert "Import replacement" in response.text
@@ -1883,7 +1887,7 @@ class TestBulkActionsUI:
         assert "Rejected for this issue" in detail.text
         assert "Needs review" not in detail.text
         assert "Original title" in detail.text and "&lt;script&gt;Title" in detail.text
-        assert "Find another result" not in detail.text and "<form" not in detail.text
+        assert "Find alternative" not in detail.text and "<form" not in detail.text
         legacy = await client.get(f"/htmx/intervention/history/{block}/detail")
         assert "Release blocklisted" in legacy.text and "No comparison was saved" in legacy.text
         assert "Expected" not in legacy.text

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -105,6 +106,105 @@ class TestLibraryPage:
         assert folder.name == "01-batman"
         assert folder.resolve().is_relative_to(Path(os.environ["PULLBOX_DATA_DIR"]).resolve())
         assert library.row_text("Batman 001 (2016).cbz").is_visible()
+
+    def test_library_sort_links_preserve_navigation_focus_and_file_identity(
+        self,
+        authed_page,
+        seeded_server: str,
+    ) -> None:
+        page = authed_page
+        library = LibraryPage(page, seeded_server)
+        page_errors: list[str] = []
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        folder = seeded_library_dir() / "01-batman"
+        page.goto(f"{seeded_server}/library?{urlencode({'path': str(folder)})}")
+        table = page.get_by_role("table", name="Library files and folders")
+        size = table.get_by_test_id("library-browser-sort-size")
+        expect(table.locator("th[aria-sort]")).to_have_text("Name")
+        expect(size).to_have_accessible_name("Size, sort descending")
+
+        with page.context.expect_page(timeout=6000) as popup:
+            size.click(button="middle")
+        tab = popup.value
+        try:
+            expect(tab.locator('th[aria-sort="descending"]')).to_have_text("Size")
+            assert parse_qs(urlsplit(tab.url).query) == {"path": [str(folder)], "sort": ["-size"]}
+        finally:
+            tab.close()
+        expect(table.locator("th[aria-sort]")).to_have_text("Name")
+
+        largest = "Batman 001 (2016).cbz"
+        smallest = "library-context-test.cbr"
+
+        def check_order(sort: str, order: str, first: str, action: str) -> None:
+            expect(table.locator("th[aria-sort]")).to_have_attribute("aria-sort", order)
+            expect(table.locator("th[aria-sort]")).to_have_text("Size")
+            expect(size).to_have_accessible_name(f"Size, sort {action}")
+            expect(table.locator("tbody tr").first).to_have_attribute(
+                "data-entry-path", str(folder / first)
+            )
+            assert parse_qs(urlsplit(page.url).query) == {"path": [str(folder)], "sort": [sort]}
+            expect(size).to_be_focused(timeout=2000)
+
+        size.focus()
+        for sort, order, first, action in (
+            ("-size", "descending", largest, "ascending"),
+            ("size", "ascending", smallest, "descending"),
+        ):
+            with page.expect_response(lambda r: urlsplit(r.url).path == "/library") as response:
+                page.keyboard.press("Enter")
+            assert response.value.request.headers.get("hx-boosted") == "true"
+            check_order(sort, order, first, action)
+
+        header = page.get_by_test_id("app-header").element_handle()
+        page.go_back()
+        check_order("-size", "descending", largest, "ascending")
+        page.go_forward()
+        check_order("size", "ascending", smallest, "descending")
+        library.right_click_row(largest)
+        library.context_action("properties").click()
+        expect(library.properties_modal).to_contain_text(str(folder / largest))
+        assert not page_errors, page_errors[:3]
+        assert header and header.evaluate("node => node.isConnected")
+        expect(page.get_by_test_id("page-footer-dock")).to_have_count(1)
+
+    def test_library_history_recovers_an_entry_saved_with_the_old_shell(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        page = authed_page
+        library = LibraryPage(page, seeded_server)
+        library.goto()
+        page.get_by_test_id("library-browser-sort-size").click()
+        page.wait_for_url("**sort=-size")
+        # An older tab may have cached an entire body, including its own shell.
+        page.evaluate("""() => {
+            const key = "htmx-history-cache";
+            const entries = JSON.parse(localStorage.getItem(key));
+            const root = entries.find(entry => entry.url === "/library");
+            root.content = '<div id="main-area">' + root.content + '</div>';
+            localStorage.setItem(key, JSON.stringify(entries));
+        }""")
+        page.go_back()
+        expect(page.locator("th[aria-sort]")).to_have_text("Name")
+        expect(page.locator("#main-area")).to_have_count(1, timeout=2000)
+        expect(page.get_by_test_id("page-footer-dock")).to_have_count(1)
+
+    def test_library_size_marker_aligns_with_right_aligned_file_values(
+        self, authed_page, seeded_server: str
+    ) -> None:
+        library = LibraryPage(authed_page, seeded_server)
+        library.goto()
+        table = authed_page.get_by_test_id("library-browser-table")
+        marker = table.get_by_test_id("library-browser-sort-size").locator("svg")
+        value = table.locator("tbody tr").first.locator("td").nth(2).locator("span")
+        authed_page.evaluate("document.fonts.ready")
+        assert (
+            abs(
+                marker.evaluate("el => el.getBoundingClientRect().right")
+                - value.evaluate("el => el.getBoundingClientRect().right")
+            )
+            < 1
+        )
 
     def test_library_context_menu_shows_folder_actions_and_properties_modal(
         self,

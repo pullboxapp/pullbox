@@ -1,48 +1,14 @@
-{%- macro sort_header(field, label, extra_classes="", width="") -%}
-  {%- set current_field = sort.lstrip("-") -%}
-  {%- set current_desc = sort.startswith("-") -%}
-  {%- if current_field == field -%}
-    {%- set next_sort = field if current_desc else ("-" ~ field) -%}
-  {%- else -%}
-    {%- set next_sort = "-" ~ field -%}
-  {%- endif -%}
-  {%- set sort_qs = "tab=history&sort=" ~ next_sort -%}
-  {%- if history_id %}{% set sort_qs = sort_qs ~ "&history_id=" ~ history_id %}{% endif -%}
-  {%- if status_filter %}{% set sort_qs = sort_qs ~ "&status=" ~ status_filter %}{% endif -%}
-  {%- if client_filter %}{% set sort_qs = sort_qs ~ "&client=" ~ client_filter %}{% endif -%}
-  {%- if search_query %}{% set sort_qs = sort_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif -%}
-  <th class="{{ extra_classes }} {{ width }}">
-    <button
-      type="button"
-      data-testid="downloads-history-sort-{{ field }}"
-      hx-get="/downloads?{{ sort_qs }}"
-      hx-target="#downloads-history-results"
-      hx-swap="outerHTML"
-      hx-sync="#downloads-history-results:replace"
-      hx-push-url="true"
-      class="downloads-sort-btn{% if current_field == field %} is-active{% endif %}"
-    >
-      <span>{{ label }}</span>
-      <svg class="downloads-sort-chevron{% if current_field == field and not current_desc %} is-desc{% endif %}" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-      </svg>
-    </button>
-  </th>
-{%- endmacro -%}
-
-{% set _hist_qs = "?page=" ~ page %}
-{% if status_filter %}{% set _hist_qs = _hist_qs ~ "&status=" ~ status_filter %}{% endif %}
-{% if client_filter %}{% set _hist_qs = _hist_qs ~ "&client=" ~ client_filter %}{% endif %}
-{% if search_query %}{% set _hist_qs = _hist_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif %}
-{% if sort and sort != "-updated_at" %}{% set _hist_qs = _hist_qs ~ "&sort=" ~ sort %}{% endif %}
-{% if history_id %}{% set _hist_qs = _hist_qs ~ "&history_id=" ~ history_id %}{% endif %}
+{% from "components/sort_header.html" import sort_header %}
 
 <div
   id="downloads-history-results"
+  data-sort-form="downloads-history-filter-form"
   data-testid="downloads-history-results"
   class="downloads-history-results"
-  hx-get="/htmx/downloads/history{{ _hist_qs }}"
+  hx-get="{{ history_href(poll=true) }}"
   hx-trigger="every 3s [window.downloadsHistoryRefreshEnabled()], refresh"
+  hx-sync="this:drop"
+  hx-disinherit="hx-sync"
   hx-target="#downloads-history-results"
   hx-swap="outerHTML"
 >
@@ -50,17 +16,16 @@
     <a href="/downloads?tab=history" class="btn-secondary control-size-sm mb-3 inline-flex">Show all history</a>
   {% endif %}
   {% if history_items %}
-    <table data-testid="downloads-history-table" class="downloads-table">
+    <table data-testid="downloads-history-table" aria-label="Download history" class="downloads-table">
       <thead>
         <tr>
-          <th class="is-center w-[28px]"></th>
-          {{ sort_header("title", "Release") }}
-          {{ sort_header("issue", "Issue") }}
-          {{ sort_header("status", "Status", width="w-[90px]") }}
-          {{ sort_header("client", "Client") }}
-          {{ sort_header("size", "Size", extra_classes="is-right", width="w-[80px]") }}
-          {{ sort_header("updated_at", "Updated", extra_classes="is-right", width="w-[120px]") }}
-          <th class="is-right w-[96px]"></th>
+          <th scope="col" class="sort-header w-[28px]"></th>
+          {% for column in history_columns %}
+            {% set id = "downloads-history-sort-" ~ column.key %}
+            {{ sort_header(column, sort, history_href, test_id=id, control_id=id,
+                           target="#downloads-history-results") }}
+          {% endfor %}
+          <th scope="col" class="sort-header w-[96px]"></th>
         </tr>
       </thead>
       {% for dl in history_items %}
@@ -116,8 +81,8 @@
               </span>
             </td>
             <td class="downloads-mono-cell">{{ history_client_labels.get(dl.id, download_client_label(dl.download_client.value)) }}</td>
-            <td class="downloads-mono-cell is-right">
-              {% if dl.file_size %}
+            <td class="downloads-mono-cell is-right whitespace-nowrap">
+              {% if dl.file_size is not none %}
                 {{ dl.file_size|filesize }}
               {% else %}
                 —
@@ -202,7 +167,7 @@
       {% endfor %}
     </table>
   {% else %}
-    <div data-testid="downloads-history-empty" class="downloads-empty-state is-history">
+    <div data-testid="downloads-history-empty" data-sort-empty class="downloads-empty-state is-history" tabindex="-1">
       <svg class="downloads-empty-icon" fill="none" stroke="currentColor" stroke-width="1" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
         <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"/>
       </svg>

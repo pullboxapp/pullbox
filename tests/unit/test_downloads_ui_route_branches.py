@@ -14,6 +14,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.ui import downloads_routes
 from pullbox.ui.download_queue_names import QueueNames
+from pullbox.ui.table_sorting import normalize_sort
 
 
 class RecordingTemplates:
@@ -176,9 +177,11 @@ def test_configure_downloads_routes_sets_runtime_dependencies() -> None:
 
 
 def test_downloads_normalizers_and_filter_helpers_cover_edge_values() -> None:
-    assert downloads_routes.normalize_download_history_sort(None) == "-updated_at"
-    assert downloads_routes.normalize_download_history_sort("status") == "status"
-    assert downloads_routes.normalize_download_history_sort("not-real") == "-updated_at"
+    columns = downloads_routes.DOWNLOAD_HISTORY_COLUMNS
+    default = downloads_routes.DOWNLOAD_HISTORY_DEFAULT_SORT
+    assert normalize_sort(columns, None, default=default) == "-updated_at"
+    assert normalize_sort(columns, "status", default=default) == "status"
+    assert normalize_sort(columns, "not-real", default=default) == "-updated_at"
     assert len(downloads_routes.get_download_history_order_by("-client")) == 3
     assert downloads_routes.download_client_type_label("sabnzbd") == "SABnzbd"
     assert downloads_routes.download_client_type_label("airdcpp") == "AirDC++"
@@ -364,6 +367,14 @@ async def test_download_history_context_filters_counts_clients_and_paginates(
     assert context["client_filter"] == "transmission"
     assert context["search_query"] == "Batman"
     assert context["sort"] == "status"
+    assert [(column.key, column.first) for column in context["history_columns"]] == [
+        ("title", "asc"),
+        ("issue", "asc"),
+        ("status", "desc"),
+        ("client", "asc"),
+        ("size", "desc"),
+        ("updated_at", "desc"),
+    ]
     assert context["client_options"] == [
         ("", "All Clients"),
         ("sabnzbd", "Primary SAB (SABnzbd)"),

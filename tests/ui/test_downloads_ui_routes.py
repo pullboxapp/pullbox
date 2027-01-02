@@ -38,6 +38,7 @@ from pullbox.services.operation_progress import (
     publish_operation_progress,
 )
 from pullbox.ui.download_queue_names import QueueNames
+from tests.ui.table_markup import TableMarkup
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -50,6 +51,14 @@ _ACTIVE_EMPTY_ICON_PATH = (
     'M5.625 4.5h12.75a1.875 1.875 0 010 3.75H5.625a1.875 1.875 0 010-3.75z"'
 )
 _WAITING_EMPTY_ICON_PATH = 'd="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z"'
+
+
+def _history_ids(markup: TableMarkup) -> list[int]:
+    return [
+        int(row["id"].removeprefix("history-item-"))
+        for row in markup.rows
+        if row.get("id", "").startswith("history-item-")
+    ]
 
 
 async def _seed_download_history_contract_data(sec_db) -> None:  # type: ignore[no-untyped-def]
@@ -835,6 +844,149 @@ class TestDownloadsRouteContracts:
             "client": ["sabnzbd"],
             "search": ["Batman"],
             "sort": ["status"],
+        }
+
+    async def test_history_distinguishes_zero_bytes_from_unknown(
+        self, authenticated_client, sec_db
+    ) -> None:  # type: ignore[no-untyped-def]
+        async with sec_db() as session:
+            issue = Issue(series=Series(title="Flash", sort_title="Flash"), issue_number=1.0)
+            for i, size in enumerate((0, None), start=1):
+                session.add(
+                    DownloadHistory(
+                        id=i,
+                        issue=issue,
+                        title=f"Flash {i}",
+                        download_url=f"https://example.com/{i}.nzb",
+                        state=DownloadState.FAILED,
+                        download_client=DownloadClientType.SABNZBD,
+                        file_size=size,
+                    )
+                )
+            await session.commit()
+
+        response = await authenticated_client.get("/htmx/downloads/history?sort=-size")
+        assert response.status_code == 200
+        assert _history_ids(TableMarkup(response.text)) == [1, 2]
+        rows = re.findall(r'<tr id="history-item-\d+">(.*?)</tr>', response.text, re.S)
+        sizes = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)[5].strip() for row in rows]
+        assert sizes == ["0 B", "—"]
+
+    async def test_history_sort_from_page_two_preserves_filters_and_updates_only_results(
+        self,
+        authenticated_client,
+        sec_db,
+    ) -> None:  # type: ignore[no-untyped-def]
+        search = "Batman & Robin + café"
+        async with sec_db() as session:
+            issue = Issue(series=Series(title=search, sort_title=search), issue_number=1.0)
+            # Equal dates put record 1 on page 2. Its larger size should move it to the top.
+            session.add_all(
+                DownloadHistory(
+                    id=record_id,
+                    issue=issue,
+                    title=f"Release {record_id}",
+                    download_url=f"https://example.com/{record_id}.nzb",
+                    state=DownloadState.FAILED,
+                    download_client=DownloadClientType.SABNZBD,
+                    updated_at=datetime(2026, 4, 3, 18, 30, tzinfo=UTC),
+                    file_size=200 if record_id == 1 else 100,
+                )
+                for record_id in range(1, 27)
+            )
+            await session.commit()
+
+        filters = {"status": "failed", "client": "sabnzbd", "search": search}
+        response = await authenticated_client.get(
+            "/downloads", params={"tab": "history", "page": 2, **filters}
+        )
+        assert response.status_code == 200
+        page = TableMarkup(response.text)
+        assert _history_ids(page) == [1]
+        assert "downloads-history-toolbar" in page.controls
+        assert page.controls["downloads-history-sort-input"]["value"] == "-updated_at"
+        size = page.controls["downloads-history-sort-size"]
+        assert size["hx-target"] == "#downloads-history-results"
+        assert size["hx-swap"] == "outerHTML"
+        assert size["hx-sync"] == "#downloads-history-results:replace"
+        assert size["hx-push-url"] == "true"
+        url = urlsplit(size["hx-get"])
+        assert url.path == "/downloads"
+        query = {key: [value] for key, value in filters.items()}
+        assert parse_qs(url.query) == {"tab": ["history"], "sort": ["-size"], **query}
+        for field, expected in (
+            ("title", "title"),
+            ("issue", "issue"),
+            ("client", "client"),
+            ("status", "-status"),
+            ("updated_at", "updated_at"),
+        ):
+            control = page.controls[f"downloads-history-sort-{field}"]
+            assert parse_qs(urlsplit(control["hx-get"]).query) == {
+                "tab": ["history"],
+                "sort": [expected],
+                **query,
+            }
+
+        full = await authenticated_client.get(
+            size["hx-get"], headers={"HX-Request": "true", "HX-Target": "downloads-content"}
+        )
+        assert full.status_code == 200
+        assert "downloads-history-toolbar" in TableMarkup(full.text).controls
+
+        response = await authenticated_client.get(
+            size["hx-get"], headers={"HX-Request": "true", "HX-Target": "downloads-history-results"}
+        )
+        assert response.status_code == 200
+        result = TableMarkup(response.text)
+        assert _history_ids(result) == [1, *range(26, 2, -1)]
+        assert "downloads-history-toolbar" not in result.controls
+        assert "downloads-content" not in result.controls
+        assert result.controls["downloads-history-header-metrics"]["hx-swap-oob"] == "outerHTML"
+        assert result.controls["page-footer-dock"]["hx-swap-oob"] == "innerHTML"
+        hidden = result.controls["downloads-history-sort-input"]
+        assert hidden["hx-swap-oob"] == "outerHTML"
+        assert hidden["type"] == "hidden"
+        assert hidden["name"] == "sort"
+        assert hidden["value"] == "-size"
+        poll = urlsplit(result.controls["downloads-history-results"]["hx-get"])
+        assert poll.path == "/htmx/downloads/history"
+        assert parse_qs(poll.query) == {"page": ["1"], "sort": ["-size"], **query}
+        next_page = result.controls["series-pagination-page-2"]
+        assert next_page["hx-get"] == next_page["data-page-url"]
+        assert urlsplit(next_page["hx-get"]).path == "/downloads"
+        assert parse_qs(urlsplit(next_page["hx-get"]).query) == {
+            "tab": ["history"],
+            "page": ["2"],
+            "sort": ["-size"],
+            **query,
+        }
+
+    async def test_history_sort_keeps_the_requested_record_and_reverses_applied_order(
+        self,
+        authenticated_client,
+        sec_db,
+    ) -> None:  # type: ignore[no-untyped-def]
+        await _seed_download_history_contract_data(sec_db)
+        async with sec_db() as session:
+            record_id = await session.scalar(
+                select(DownloadHistory.id).where(DownloadHistory.title.startswith("Batman 001"))
+            )
+
+        # The current parser normalizes repeated minus signs on incoming deep links.
+        response = await authenticated_client.get(
+            f"/htmx/downloads/history?history_id={record_id}&sort=--size",
+            headers={"HX-Request": "true"},
+        )
+        assert response.status_code == 200
+        result = TableMarkup(response.text)
+        assert _history_ids(result) == [record_id]
+        assert result.controls["downloads-history-sort-input"]["value"] == "-size"
+        reverse = urlsplit(result.controls["downloads-history-sort-size"]["hx-get"])
+        assert parse_qs(reverse.query) == {
+            "tab": ["history"],
+            "sort": ["size"],
+            "history_id": [str(record_id)],
         }
 
     async def test_download_history_supports_sorting_by_table_columns(

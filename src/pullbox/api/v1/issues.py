@@ -4,9 +4,10 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from sqlalchemy import inspect, select, update
 from sqlalchemy.orm import joinedload, selectinload
@@ -78,6 +79,11 @@ from pullbox.services.issue_import_service import (
     ManualIssueImportError,
     execute_manual_issue_import,
     prepare_manual_issue_import,
+)
+from pullbox.services.issue_search_sources import (
+    SourceRetryUnavailableError,
+    retry_runtime,
+    source_failures,
 )
 from pullbox.services.issue_service import IssueService
 from pullbox.services.manual_import_identity import check_manual_import_identity, identity_conflict
@@ -465,6 +471,8 @@ async def _run_issue_search(
     issue_id: int,
     *,
     include_download_clients: bool,
+    retry_source: str | None = None,
+    retry_log_id: int | None = None,
 ) -> _IssueSearchBundle:
     """Run the shared search pipeline for an issue and shape UI/API payloads."""
 
@@ -486,6 +494,11 @@ async def _run_issue_search(
         include_direct_providers=True,
         allow_empty_registry=has_automatic_dc,
     )
+    if retry_source is not None or retry_log_id is not None:
+        try:
+            runtime = await retry_runtime(session, issue_id, retry_log_id, retry_source, runtime)
+        except SourceRetryUnavailableError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
     # Release the read transaction before slow indexer/network work. Search log
     # persistence happens later in a short write transaction owned by the caller.
     await session.commit()
@@ -722,6 +735,13 @@ async def update_issue(
 async def _record_manual_search(session: DbSession, bundle: _IssueSearchBundle) -> SearchLog:
     """Record the displayed winner after direct discoveries join the indexer results."""
     search_log = _build_issue_search_log(bundle)
+    retries = {
+        failure.retry: failure.name
+        for failure in source_failures(bundle.outcome, bundle.runtime)
+        if failure.retry
+    }
+    if retries:
+        search_log.details["retry_sources"] = retries
     session.add(search_log)
     await session.flush()
     await _persist_direct_bundle_results(session, bundle, search_log_id=search_log.id)
@@ -827,6 +847,28 @@ async def get_search_results(
     )
 
 
+_ExpectedFile = Annotated[
+    str | None, Header(alias="X-Pullbox-Expected-File", include_in_schema=False)
+]
+
+
+async def _verify_reviewed_copy(session: DbSession, issue: Issue, expected: str | None) -> None:
+    """Reject a stale Issue Search decision without altering legacy client behavior."""
+    if expected is None:
+        return
+    from pullbox.services.submission_guard import replacement_identity
+
+    current = (
+        await replacement_identity(session, issue.id)
+        if issue.library_file is not None
+        else "missing"
+    )
+    if current != expected:
+        raise HTTPException(
+            409, detail="The library copy changed. Search again before downloading."
+        )
+
+
 async def _check_manual_grab(session: DbSession, issue_id: int) -> None:
     if await held_download_id(session, issue_id) is not None:
         raise HTTPException(409, detail=UNCONFIRMED)
@@ -857,6 +899,7 @@ async def grab_release(
     body: GrabReleaseRequest,
     _user: AuthenticatedUser,
     session: DbSession,
+    expected_file: _ExpectedFile = None,
 ) -> GrabReleaseResponse:
     """Grab a specific release for an issue.
 
@@ -871,6 +914,7 @@ async def grab_release(
     issue = issue_result.unique().scalar_one_or_none()
     if not issue:
         raise NotFoundError("Issue", issue_id)
+    await _verify_reviewed_copy(session, issue, expected_file)
     await _check_manual_grab(session, issue_id)
     replace_existing_file = issue.library_file is not None
 
@@ -961,6 +1005,7 @@ async def grab_direct_release(
     body: DirectGrabRequest,
     _user: AuthenticatedUser,
     session: DbSession,
+    expected_file: _ExpectedFile = None,
 ) -> DirectGrabResponse:
     """Plan and queue one URL-free direct discovery selected by the user."""
     attempt = await session.get(DirectAcquisitionAttempt, body.direct_attempt_id)
@@ -973,6 +1018,7 @@ async def grab_direct_release(
     issue = issue_result.unique().scalar_one_or_none()
     if issue is None:
         raise NotFoundError("Issue", issue_id)
+    await _verify_reviewed_copy(session, issue, expected_file)
     await _check_manual_grab(session, issue_id)
     attempt.replace_existing_file = issue.library_file is not None
 
@@ -1027,6 +1073,7 @@ async def grab_direct_connect_release(
     body: DcGrabRequest,
     user: AuthenticatedUser,
     session: DbSession,
+    expected_file: _ExpectedFile = None,
 ) -> DcGrabResponse:
     """Persist and queue one opaque, user-bound Direct Connect result."""
     if not get_settings().airdcpp_enabled:
@@ -1087,6 +1134,7 @@ async def grab_direct_connect_release(
     issue = issue_result.unique().scalar_one_or_none()
     if issue is None:
         raise NotFoundError("Issue", issue_id)
+    await _verify_reviewed_copy(session, issue, expected_file)
     if issue.library_file is not None and not body.replace_existing_file:
         raise HTTPException(
             status_code=409,

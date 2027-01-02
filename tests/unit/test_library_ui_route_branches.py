@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import event
@@ -206,6 +207,13 @@ def test_library_browser_snapshot_builds_tree_rows_and_sorting(
     assert tree[0].is_active is True
     assert tree[0].children[0].name == "Batman"
     assert breadcrumbs[-1].label == "library"
+    for url, target in (
+        (tree[0].children[0].href, batman),
+        (tree[0].children[0].children[0].href, batman / "Year One"),
+        (breadcrumbs[-1].href, root),
+        (rows[0].href, batman),
+    ):
+        assert parse_qs(urlsplit(url).query) == {"path": [str(target)], "sort": ["-size"]}
     assert [row.name for row in rows] == ["Batman", "Saga", "notes.txt", "issue.pdf"]
     assert rows[0].item_count_label == "7"
     assert rows[0].size_label == "4096 bytes"
@@ -247,6 +255,99 @@ def test_library_browser_snapshot_handles_nested_breadcrumb_and_desc_sort(
     assert [crumb.label for crumb in breadcrumbs] == ["library", "A", "B"]
     assert {row.name for row in rows} == {"large.cbr", "tiny.cbz"}
     assert all(row.is_folder is False for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("sort", "expected"),
+    [
+        ("modified", ["A.cbz", "B.cbz", "missing.cbz"]),
+        ("-modified", ["B.cbz", "A.cbz", "missing.cbz"]),
+        ("-size", ["A.cbz", "B.cbz", "missing.cbz"]),
+    ],
+)
+def test_library_snapshot_missing_date_and_equal_size_order(
+    configured_library_routes: RecordingTemplates,
+    tmp_path: Path,
+    sort: str,
+    expected: list[str],
+) -> None:
+    """Missing dates stay last and equal sizes retain ascending names."""
+    root = tmp_path.resolve()
+    _, _, _, _, _, rows = library_routes.build_library_browser_snapshot(
+        root,
+        active_root=root,
+        library_roots=[LibraryRoot(id=1, name="Comics", path=str(root), enabled=True)],
+        series_metrics={},
+        catalog_entries=[
+            _catalog_entry(
+                root / "B.cbz",
+                kind="file",
+                size_bytes=10,
+                modified_at=datetime(2026, 2, 1, tzinfo=UTC),
+            ),
+            _catalog_entry(root / "missing.cbz", kind="file"),
+            _catalog_entry(
+                root / "A.cbz",
+                kind="file",
+                size_bytes=10,
+                modified_at=datetime(2026, 1, 1, tzinfo=UTC),
+            ),
+        ],
+        total_size_bytes=20,
+        browser_sort=sort,
+    )
+
+    assert [row.name for row in rows] == expected
+    assert next(row for row in rows if row.name == "missing.cbz").modified_label == "—"
+
+
+@pytest.mark.parametrize(
+    ("sort", "expected"),
+    [
+        ("-size", ["B", "A", "Empty", "C.cbz", "E.cbz", "D.cbz"]),
+        ("size", ["Empty", "A", "B", "D.cbz", "C.cbz", "E.cbz"]),
+        ("-items", ["A", "B", "Empty", "C.cbz", "D.cbz", "E.cbz"]),
+        ("items", ["Empty", "B", "A", "C.cbz", "D.cbz", "E.cbz"]),
+        ("-type", ["A", "B", "Empty", "C.cbz", "D.cbz", "E.cbz"]),
+        ("-name", ["Empty", "B", "A", "E.cbz", "D.cbz", "C.cbz"]),
+    ],
+)
+def test_library_snapshot_orders_typed_values_within_folders_and_files(
+    configured_library_routes: RecordingTemplates,
+    tmp_path: Path,
+    sort: str,
+    expected: list[str],
+) -> None:
+    root = tmp_path.resolve()
+    entries = []
+    for folder in ("B", "Empty", "A"):
+        (root / folder).mkdir()
+        entries.append(_catalog_entry(root / folder, kind="folder"))
+    for name, size in (
+        ("A/1.cbz", 4),
+        ("A/2.cbz", 6),
+        ("B/1.cbz", 20),
+        ("E.cbz", 100),
+        ("D.cbz", 0),
+        ("C.cbz", 100),
+    ):
+        (root / name).write_bytes(bytes(size))
+        entries.append(_catalog_entry(root / name, kind="file", size_bytes=size))
+    entries.append(_catalog_entry(root.parent / "outside.cbz", kind="file", size_bytes=200))
+    _, _, _, _, _, rows = library_routes.build_library_browser_snapshot(
+        root,
+        active_root=root,
+        library_roots=[LibraryRoot(id=1, name="Comics", path=str(root), enabled=True)],
+        series_metrics={},
+        catalog_entries=entries,
+        total_size_bytes=230,
+        browser_sort=sort,
+    )
+
+    assert [row.path for row in rows] == [str(root / name) for name in expected]
+    assert {row.item_count_label for row in rows if not row.is_folder} == {"—"}
+    assert next(row for row in rows if row.name == "Empty").item_count_label == "0"
+    assert next(row for row in rows if row.name == "D.cbz").size_label == "0 bytes"
 
 
 @pytest.mark.asyncio

@@ -333,11 +333,12 @@ class TestIssueDetailRouteContracts:
         assert 'data-testid="issue-action-import"' in response.text
         assert 'data-testid="issue-action-manual-search"' in response.text
         assert 'data-testid="issue-action-delete-file"' in response.text
-        assert 'data-testid="issue-search-modal"' in response.text
-        assert 'data-testid="issue-search-close"' in response.text
-        assert 'data-testid="issue-search-modal-footer-close"' in response.text
-        assert 'data-testid="issue-search-modal-stats"' in response.text
-        assert 'data-testid="issue-search-modal-footer-meta"' in response.text
+        assert 'data-testid="issue-search-modal"' not in response.text
+        assert 'id="issue-search-controller"' not in response.text
+        issue_id = seeded_issue_detail_ui_data["owned_issue_id"]
+        link = re.search(r'<a\b[^>]*data-testid="issue-action-manual-search"[^>]*>', response.text)
+        assert link and f'href="/issues/{issue_id}/search?origin=issue"' in link[0]
+        assert 'hx-boost="false"' in link[0]
         assert 'data-testid="issue-description-section"' in response.text
         assert 'data-testid="issue-description-title"' in response.text
         assert 'data-testid="issue-creators-section"' in response.text

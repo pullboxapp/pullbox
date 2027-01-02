@@ -690,7 +690,7 @@ async def htmx_recheck_one_shot(
             if isinstance(offer, OneShotReview)
             else "Pullbox could not verify this unnumbered file against the linked publication. "
             "The link may not match, or the review may have expired. "
-            "Find another result or reopen this item to check again. No download was started."
+            "Find an alternative or reopen this item to check again. No download was started."
         )
     return _coverage_warning(request, user, pm, pending_id, message, offer, rechecked=True)
 

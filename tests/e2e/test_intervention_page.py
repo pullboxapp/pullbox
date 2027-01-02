@@ -101,7 +101,7 @@ class TestInterventionPage:
             intervention.goto()
             trigger = page.get_by_test_id(f"intervention-approve-{row_id}")
             dialog = page.get_by_role("dialog", name="Download not started")
-            find_result = dialog.get_by_role("button", name="Find another result", exact=True)
+            find_result = dialog.get_by_role("link", name="Find alternative", exact=True)
             for dismiss in ("Close", "Escape"):
                 trigger.click()
                 expect(dialog).to_be_visible()
@@ -297,6 +297,7 @@ class TestInterventionPage:
             picker.get_by_role("button", name="Link this series").click()
             if not verified_after_link:
                 expect(dialog).to_contain_text("could not verify this unnumbered file")
+                expect(dialog).to_contain_text("Find an alternative or reopen this item")
                 expect(dialog.get_by_role("button", name="Review as one-shot")).to_have_count(0)
                 expect(dialog.get_by_role("button", name="Confirm and download")).to_have_count(0)
                 expect(link).to_have_count(0)
@@ -325,10 +326,12 @@ class TestInterventionPage:
             confirm.assert_awaited_once()
             assert confirm.await_args.args[-1] == "preview-token"
             trigger.click()
-            with page.expect_request(f"{seeded_server}/issues/1?replacement=search") as search:
+            with page.expect_request(
+                f"{seeded_server}/issues/1/search?origin=intervention*"
+            ) as search:
                 find_result.press("Enter")
             assert search.value.method == "GET"
-            expect(page.get_by_test_id("issue-search-modal")).to_be_visible()
+            expect(page.get_by_test_id("issue-search-page")).to_be_visible()
             confirm.assert_awaited_once()
         finally:
             live_server.run_on_server(cleanup(row_id))
@@ -519,8 +522,8 @@ class TestInterventionPage:
             toggle.press("Space")
             expect(table).not_to_be_visible()
             toggle.click()
-            page.get_by_role("button", name="Find another result", exact=True).click()
-            expect(page.get_by_test_id("issue-search-modal")).to_be_visible()
+            page.get_by_role("link", name="Find alternative", exact=True).click()
+            expect(page.get_by_test_id("issue-search-page")).to_be_visible()
         finally:
             live_server.run_on_server(cleanup(row_id))
 
@@ -656,7 +659,7 @@ class TestInterventionPage:
             table = detail.get_by_test_id(f"intervention-comparison-{first}")
             expect(table).to_be_in_viewport(ratio=1)
             expect(table).to_contain_text("Trade Paperback")
-            expect(detail.get_by_role("button", name="Find another result")).to_have_count(0)
+            expect(detail.get_by_role("link", name="Find alternative")).to_have_count(0)
             page.set_viewport_size({"width": 390, "height": 844})
             table.scroll_into_view_if_needed()
             expect(table).to_be_in_viewport(ratio=1)

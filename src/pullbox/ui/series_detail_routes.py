@@ -69,6 +69,13 @@ from pullbox.services.detail_acquisition import (
     set_monitoring,
 )
 from pullbox.services.issue_file_service import resolve_configured_utility_trash_dir
+from pullbox.services.issue_search_sources import (
+    SourceRetryUnavailableError,
+    dc_failures,
+    record_dc_retry,
+    retry_dc_clients,
+    source_failures,
+)
 from pullbox.services.metadata_sources import read_source_policies
 from pullbox.services.metadata_sync import sync_settings
 from pullbox.services.reader_arc_order import reader_arc_exists
@@ -84,6 +91,7 @@ from pullbox.services.series_completion import seed_source
 from pullbox.services.series_service import SeriesService
 from pullbox.services.whats_new_actions import WhatsNewSelectionError
 from pullbox.services.whats_new_grab import validate_issue_selection
+from pullbox.ui import issue_search as search_view
 from pullbox.ui.comicvine_series_search import wrap_comicvine_provider_for_ui_cache
 from pullbox.ui.detail_metadata import load_detail_metadata
 from pullbox.ui.reading_presenters import IssueReadingView, present_issue_reading
@@ -449,6 +457,8 @@ async def issue_detail(
     reading_series_id: Annotated[int | None, Query(ge=1)] = None,
 ) -> Response:
     """Render the issue detail page, fetching metadata on-demand if missing."""
+    if request.query_params.get("replacement") == "search":
+        return RedirectResponse(f"/issues/{issue_id}/search", status_code=303)
     issue = await _load_issue_detail_record(session, issue_id)
     if reading_series_id is not None and (issue is None or issue.series_id != reading_series_id):
         return RedirectResponse(url=f"/series/{reading_series_id}", status_code=303)
@@ -638,6 +648,38 @@ async def issue_detail(
             open_reader_on_load=open_reader_on_load,
             reader_deep_open_unavailable=deep_open_requested and not open_reader_on_load,
         ),
+    )
+
+
+@issue_router.get("/issues/{issue_id}/search", response_class=HTMLResponse, include_in_schema=False)
+async def issue_search(
+    request: Request,
+    issue_id: int,
+    user: AuthenticatedUser,
+    session: DbSession,
+    origin: Annotated[str, Query(max_length=80)] = "issue",
+    return_query: Annotated[str, Query(max_length=4096)] = "",
+    release_selection: Annotated[str | None, Query(max_length=512)] = None,
+) -> Response:
+    """Load the workspace without running or recording an acquisition search."""
+    selection = await _release_issue_context(session, issue_id, release_selection)
+    target = await load_issue_search_target(session, issue_id)
+    if target is None:
+        raise HTTPException(404, "Issue not found")
+    back_url, back_label = search_view.return_link(target, origin, return_query)
+    return _templates().TemplateResponse(
+        request,
+        "pages/issue_search.html",
+        _ctx(
+            request,
+            user,
+            target=target,
+            columns=search_view.COLUMNS,
+            back_url=back_url,
+            back_label=back_label,
+            release_selection=selection,
+        ),
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -1030,32 +1072,33 @@ async def htmx_issue_dc_search_results(
     user: AuthenticatedUser,
     session: DbSession,
     release_selection: Annotated[str | None, Query(max_length=512)] = None,
+    retry_source: Annotated[str | None, Query(max_length=64)] = None,
     search_log_id: Annotated[int | None, Query(gt=0)] = None,
 ) -> Response:
     """Stream DC-only progress after existing source results have rendered."""
     discovery = await _release_issue_context(session, issue_id, release_selection)
     if not get_settings().airdcpp_enabled:
-        return Response(status_code=404)
+        return Response(status_code=409 if retry_source is not None else 404)
     target = await load_issue_search_target(session, issue_id)
     if target is None:
-        return Response(status_code=404)
+        return Response(status_code=409 if retry_source is not None else 404)
     registry = get_airdcpp_supervisor_registry()
     coordinator = get_airdcpp_search_coordinator()
     if registry is None or coordinator is None:
-        return Response(status_code=404)
+        return Response(status_code=409 if retry_source is not None else 404)
     clients = await load_airdcpp_search_clients(session, registry)
+    if retry_source is not None:
+        try:
+            clients = await retry_dc_clients(
+                session, issue_id, search_log_id, retry_source, clients
+            )
+        except SourceRetryUnavailableError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
     await session.commit()
     if not clients:
         return Response(status_code=404)
 
-    template = _templates().get_template("partials/issue_dc_search_results.html")
-    has_library_file = (
-        await session.scalar(
-            select(LibraryFile.id).where(LibraryFile.issue_id == issue_id).limit(1)
-        )
-        is not None
-    )
-    await session.commit()
+    template = _templates().get_template("partials/issue_search_results.html")
 
     async def stream() -> AsyncIterator[str]:
         progress_queue: asyncio.Queue[AirDcppSearchProgress] = asyncio.Queue(maxsize=64)
@@ -1099,49 +1142,45 @@ async def htmx_issue_dc_search_results(
             from pullbox.services.search_history import record_dc_stream
 
             outcome = await filter_dc_results(session, issue_id, await search_task)
-            recorded = await record_dc_stream(session, issue_id, search_log_id, outcome)
+            await _release_issue_context(session, issue_id, release_selection)
+            issue_ctx = await search_view.action_context(session, target)
+            if retry_source is None:
+                recorded = await record_dc_stream(session, issue_id, search_log_id, outcome)
+            else:
+                recorded = await record_dc_retry(session, target, outcome)
             await session.commit()
             route_store = get_airdcpp_route_token_store()
-            dc_rows = [
-                {
-                    "candidate": candidate,
-                    "route_token": route_store.issue(
-                        candidate,
-                        issue_id=target.issue_id,
-                        user_id=user.id,
-                        search_log_id=recorded,
-                    ),
-                }
-                for candidate in outcome.matched
-            ]
-            dc_rejected_rows = [
-                {
-                    "candidate": candidate,
-                    "route_token": route_store.issue(
-                        candidate,
-                        issue_id=target.issue_id,
-                        user_id=user.id,
-                        search_log_id=recorded,
+            rows = []
+            for rejected, candidates in ((False, outcome.matched), (True, outcome.rejected)):
+                for candidate in candidates:
+                    token = None
+                    if not rejected or can_override_dc_rejection(candidate):
+                        token = route_store.issue(
+                            candidate,
+                            issue_id=target.issue_id,
+                            user_id=user.id,
+                            search_log_id=recorded,
+                        )
+                    rows.append(
+                        search_view.dc_release(
+                            candidate,
+                            issue=issue_ctx,
+                            token=token,
+                            rejected=rejected,
+                            release_selection=discovery,
+                            search_log_id=recorded,
+                        )
                     )
-                    if can_override_dc_rejection(candidate)
-                    else None,
-                }
-                for candidate in outcome.rejected
-            ]
             html = template.render(
                 _ctx(
                     request,
                     user,
-                    issue={
-                        "id": target.issue_id,
-                        "series_id": target.series_id,
-                        "issue_number": target.issue_number,
-                        "has_library_file": has_library_file,
-                    },
-                    outcome=outcome,
-                    dc_rows=dc_rows,
-                    dc_rejected_rows=dc_rejected_rows,
-                    release_selection=discovery,
+                    rows=rows,
+                    search_log_id=recorded,
+                    partial=outcome.partial,
+                    failures=dc_failures(outcome),
+                    dc=True,
+                    search_time_ms=outcome.elapsed_ms,
                 )
             )
             result_count = len(outcome.matched) + len(outcome.rejected)
@@ -1231,6 +1270,8 @@ async def htmx_issue_search_results(
     issue_id: int,
     user: AuthenticatedUser,
     session: DbSession,
+    retry_source: Annotated[str | None, Query(max_length=64)] = None,
+    retry_log_id: Annotated[int | None, Query(gt=0)] = None,
     release_selection: Annotated[str | None, Query(max_length=512)] = None,
 ) -> Response:
     """Return interactive search results as an HTML partial (HTMX)."""
@@ -1248,17 +1289,12 @@ async def htmx_issue_search_results(
         session,
         issue_id,
         include_download_clients=False,
+        retry_source=retry_source,
+        retry_log_id=retry_log_id,
     )
     await _release_issue_context(session, issue_id, release_selection)
-    issue_ctx = {
-        "id": bundle.issue.id,
-        "series_id": bundle.target.series_id,
-        "issue_number": bundle.issue.issue_number,
-        "has_library_file": await session.scalar(
-            select(LibraryFile.id).where(LibraryFile.issue_id == issue_id).limit(1)
-        )
-        is not None,
-    }
+    issue_ctx = await search_view.action_context(session, bundle.target)
+    failures = source_failures(bundle.outcome, bundle.runtime)
 
     # The AirDC++ stream needs its own originating row even without indexers.
     record = bundle.runtime is not None
@@ -1276,19 +1312,32 @@ async def htmx_issue_search_results(
         search_time_ms=bundle.search_time_ms,
     )
 
+    log_id = search_log.id if search_log else None
+    rows = [
+        search_view.release_row(
+            item.model_dump(),
+            issue=issue_ctx,
+            rejected=rejected,
+            search_log_id=log_id,
+            release_selection=discovery,
+        )
+        for rejected, items in ((False, bundle.matched_items), (True, bundle.rejected_items))
+        for item in items
+    ]
     return _templates().TemplateResponse(
         request,
         "partials/issue_search_results.html",
         _ctx(
             request,
             user,
-            issue=issue_ctx,
-            matched=[m.model_dump() for m in bundle.matched_items],
-            rejected=[r.model_dump() for r in bundle.rejected_items],
+            rows=rows,
+            failures=failures,
+            partial=bool(failures or (search_log and search_log.details.get("source_warnings"))),
             search_time_ms=bundle.search_time_ms,
-            search_log_id=search_log.id if search_log else None,
-            release_selection=discovery,
+            search_log_id=log_id,
+            dc=False,
         ),
+        headers={"Cache-Control": "no-store"},
     )
 
 

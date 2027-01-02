@@ -1,3 +1,4 @@
+{% from "components/issue_search_link.html" import issue_search_link with context %}
 {% set primary_action_classes = "btn-primary" %}
 {% set secondary_action_classes = "btn-ghost" %}
 {% set emphasis_action_classes = "btn-warning" %}
@@ -92,16 +93,16 @@
   {% endif %}
 
   {% if action.can_browse %}
-  <button
+  <a
     data-testid="issue-action-manual-search"
-    @click="openManualSearchModal()"
+    {{ issue_search_link(issue.id, "issue") }}
     class="{{ secondary_action_classes }} disabled:cursor-wait"
   >
     <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
       <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"/>
     </svg>
     {% if action.status == "owned" %}Find alternative{% else %}Manual search{% endif %}
-  </button>
+  </a>
   {% endif %}
 
   {% if issue.status.value == "owned" and issue.library_file and not action.active %}

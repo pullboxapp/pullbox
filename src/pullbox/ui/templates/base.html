@@ -631,17 +631,19 @@
       </div>
     </header>
 
-    {#- Page content -#}
-    <main class="flex-1 min-h-0 flex flex-col overflow-hidden">
-      <div id="content" class="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col scrollbar-hidden {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-6{% endblock %}">
-        {% block content %}{% endblock %}
-        <div data-testid="page-footer-clearance" class="page-footer-clearance" aria-hidden="true"></div>
-        {% block scripts %}{% endblock %}
-      </div>
-    </main>
+    {# Keep the persistent shell and its running scripts out of HTMX history. #}
+    <div hx-history-elt class="contents">
+      <main class="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div id="content" class="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col scrollbar-hidden {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-6{% endblock %}">
+          {% block content %}{% endblock %}
+          <div data-testid="page-footer-clearance" class="page-footer-clearance" aria-hidden="true"></div>
+          {% block scripts %}{% endblock %}
+        </div>
+      </main>
 
-    <div id="page-footer-dock" data-testid="page-footer-dock" class="shrink-0 border-t border-pb-border bg-pb-surface">
-      {%- block footer_dock -%}{%- endblock -%}
+      <div id="page-footer-dock" data-testid="page-footer-dock" class="shrink-0 border-t border-pb-border bg-pb-surface">
+        {%- block footer_dock -%}{%- endblock -%}
+      </div>
     </div>
 
   </div>
@@ -674,7 +676,7 @@
         <button
           type="button"
           x-ref="donationsCloseButton"
-          class="issue-search-modal-close"
+          class="donations-modal-close"
           data-testid="donations-modal-close"
           aria-label="Close donation options"
           @click="closeDonationsModal()"

@@ -10,5 +10,5 @@
   <span class="pill pill-warning" title="The saved status has no corresponding file or active download.">Check status</span>
 {% endif %}
 {% if action.active %}
-  <a class="pill pill-info underline" href="/downloads" hx-boost="false">{{ 'Replacement in progress' if action.status == 'owned' else 'View download' }}</a>
+  <a class="pill pill-info underline" href="/downloads" hx-boost="false" data-issue-search-origin="{{ issue_id }}">{{ 'Replacement in progress' if action.status == 'owned' else 'View download' }}</a>
 {% endif %}

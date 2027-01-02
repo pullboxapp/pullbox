@@ -1,0 +1,6 @@
+{# Search starts on a fresh page. Keep the return query separate from the selected release. #}
+{% macro issue_search_link(issue_id, origin, selection=none) -%}
+  {%- set query = request.url.query if request is defined else "" -%}
+  href="/issues/{{ issue_id }}/search?origin={{ origin }}{% if query %}&amp;return_query={{ query|urlencode }}{% endif %}{% if selection %}&amp;release_selection={{ selection|tojson|urlencode }}{% endif %}"
+  hx-boost="false" data-issue-search-origin="{{ issue_id }}"
+{%- endmacro %}

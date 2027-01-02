@@ -681,26 +681,34 @@ class TestSeriesDetailPage:
 
         series.close_delete_modal()
 
-    def test_manual_search_modal_opens_without_disturbing_shell(
+    def test_manual_search_keeps_series_sort_and_restores_focus(
         self,
         authed_page,
         seeded_server: str,  # type: ignore[no-untyped-def]
     ) -> None:
         series = SeriesDetailPage(authed_page, seeded_server)
-        series.goto(1)
+        authed_page.goto(f"{seeded_server}/series/1?issue_sort=title")
+        trigger = authed_page.get_by_test_id("series-issue-manual-search").first
+        expect(trigger).to_have_attribute(
+            "href", re.compile(r"/issues/\d+/search\?origin=series&return_query=issue_sort%3Dtitle")
+        )
+        target = trigger.get_attribute("href")
+        assert target
+        series.open_manual_search_page()
+        expect(authed_page).to_have_url(seeded_server + target)
+        expect(series.page_shell).to_have_count(0)
+        expect(series.search_page).to_be_visible()
+        expect(series.footer).to_be_visible()
+        series.return_from_search()
+        expect(authed_page).to_have_url(
+            re.compile(r"/series/1\?issue_sort=title#issue-search-origin-\d+$")
+        )
+        expect(series.page_shell).to_be_visible()
+        expect(series.hero).to_be_visible()
+        expect(series.footer).to_be_visible()
+        expect(trigger).to_be_focused()
 
-        series.open_manual_search_modal()
-
-        assert series.page_shell.is_visible()
-        assert series.hero.is_visible()
-        assert series.search_modal.is_visible()
-
-        series.close_manual_search_modal()
-
-        assert series.page_shell.is_visible()
-        assert series.footer.is_visible()
-
-    def test_manual_search_modal_hides_hover_tooltip(
+    def test_manual_search_page_hides_hover_tooltip(
         self,
         authed_page,
         seeded_server: str,  # type: ignore[no-untyped-def]
@@ -720,7 +728,7 @@ class TestSeriesDetailPage:
         )
 
         trigger.click()
-        series.search_modal.wait_for(state="visible", timeout=5000)
+        series.search_page.wait_for(state="visible", timeout=5000)
 
         authed_page.wait_for_function(
             """() => !document.getElementById("global-tooltip-host")?.dataset.visible"""

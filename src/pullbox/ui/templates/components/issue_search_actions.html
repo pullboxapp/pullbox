@@ -1,0 +1,34 @@
+{% macro release_button(action) -%}
+  {% if action.blocked %}
+    <span class="text-sm text-pb-text-sec" data-grab-blocked>{{ action.blocked }}</span>
+  {% else %}
+    <button type="button" class="btn-primary btn-sm w-24 gap-1" data-release-action='{{ action|tojson }}'
+            data-title="{{ action.title }}" data-indexer="{{ action.source }}"
+            {% if action.result.indexer_id %}data-indexer-id="{{ action.result.indexer_id }}"{% endif %}
+            {% if action.result.download_url %}data-url="{{ action.result.download_url }}"{% endif %}
+            {% if action.result.direct_attempt_id %}data-direct-attempt="{{ action.result.direct_attempt_id }}"{% endif %}
+            {% if action.result.dc_route_token %}data-dc-route-token="{{ action.result.dc_route_token }}"{% endif %}
+            {% if action.result.override_rejection %}data-dc-override="true"{% endif %}
+            {% if action.rejection %}data-rejection-reason="{{ action.rejection }}"{% endif %}
+            {% if action.review %}aria-haspopup="dialog"{% endif %}>
+      <span hidden data-grab-spinner aria-hidden="true" class="h-4 w-4 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin"></span>
+      <span data-grab-label>{{ 'Review' if action.review else 'Grab' }}</span>
+    </button>
+  {% endif %}
+{%- endmacro %}
+
+{% macro block_button(action) -%}
+  {% if action.blockable %}
+    <button type="button" class="btn-ghost btn-sm" data-block-title="{{ action.title }}"
+            data-issue-id="{{ action.issueId }}" data-series-id="{{ action.seriesId }}"
+            aria-haspopup="dialog">Block</button>
+  {% endif %}
+{%- endmacro %}
+
+{% macro acquisition_status() -%}
+  <div hidden data-acquisition-status>
+    <span data-acquisition-message role="status" tabindex="-1"></span>
+    <button hidden type="button" data-check-grab class="btn-ghost btn-sm">Check status</button>
+    <a hidden class="btn-ghost btn-sm" href="/downloads">Downloads</a>
+  </div>
+{%- endmacro %}

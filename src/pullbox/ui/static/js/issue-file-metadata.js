@@ -342,8 +342,9 @@ function issueFileMetadata(issueId, fromHistory = false) {
       return this.editor && !this.recovery ? endpoint.replace("/file-metadata", "/metadata-editor") : endpoint;
     },
     replacementUrl: function (action) {
-      return this.preview && Number.isSafeInteger(this.preview.issue_id)
-        ? "/issues/" + this.preview.issue_id + "?replacement=" + action : "#";
+      if (!this.preview || !Number.isSafeInteger(this.preview.issue_id)) return "#";
+      return action === "search" ? recoverySearchUrl(this.preview.issue_id, fromHistory)
+        : "/issues/" + this.preview.issue_id + "?replacement=import";
     },
     dismissReplacement: async function () {
       if (this.busy || !this.recovery || !this.preview || !this.preview.replacement_required) return;

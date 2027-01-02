@@ -1,0 +1,134 @@
+{% from "components/sort_header.html" import sort_header %}
+{% macro result(row) %}
+  <tr data-row-key="{{ row.key }}" data-sort-values='{{ values(row)|tojson }}'>
+    <td>{{ (row.confidence or "—")|capitalize }}</td>
+    <td><strong>{{ row.title }}</strong>{% if row.reason %}<small>{{ row.reason }}</small>{% endif %}</td>
+    <td>{{ row.source }}</td><td>{{ row.method }}</td><td>{{ row.coverage }}</td>
+    <td class="is-right">{{ row.quality }}</td>
+    <td class="is-right">{{ display_size(row.size) }}</td>
+    <td class="is-right">
+      <button type="button" value="{{ row.key }}"
+              data-description="{{ row.source }} · {{ row.title }}{% if row.reason %} · {{ row.reason }}{% endif %}">{{ row.action }}</button>
+    </td>
+  </tr>
+{% endmacro %}
+<section data-issue-fixture>
+  <style>
+    [data-issue-fixture] {
+      min-width: 0; color: var(--pb-text-primary); font: 400 14px/1.45 "DM Sans", sans-serif;
+      & h1 { margin: 22px 0 3px; font: 700 26px/1.25 "DM Sans", sans-serif }
+      & p, & small { color: var(--pb-text-secondary) }
+      & small { display: block; margin-top: 2px; font-size: 13px }
+      & [role=tablist] { display: flex; gap: 24px; margin-top: 10px; border-bottom: 1px solid var(--pb-border-default) }
+      & [role=tab] { min-height: 44px; font-weight: 600; border-bottom: 2px solid transparent }
+      & [role=tab] span { margin-left: 4px; font-variant-numeric: tabular-nums }
+      & [role=tab][aria-selected=true] { color: var(--pb-interactive); border-color: currentColor }
+      & .partial { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 54px }
+      & .partial button { flex: none; min-height: 36px; font-weight: 600; color: var(--pb-interactive) }
+      & [role=tabpanel] { height: clamp(14rem, 100dvh - 330px, 36rem); overflow: auto; overflow-anchor: none;
+                          border-block: 1px solid var(--pb-border-default) }
+      & table { width: 100%; white-space: nowrap; font-variant-numeric: tabular-nums }
+      & thead { position: sticky; top: 0; z-index: 1 }
+      & td { font-size: 14px; padding-block: 10px; height: 60px }
+      & td:nth-child(2) { width: 100% }
+      & strong { font-weight: 600 }
+      & td button { padding: 0 12px; min-width: 78px; min-height: 36px; font-weight: 600; scroll-margin-top: 46px;
+                    border: 1px solid var(--pb-border-default); border-radius: 10px; background: var(--pb-surface-shell) }
+      & tr[data-selected] td, & td button:hover { background: var(--pb-surface-selected) }
+      & tr[data-selected] td:first-child { box-shadow: inset 3px 0 var(--pb-interactive) }
+      & button { cursor: pointer }
+      & button:focus-visible, & [role=tabpanel]:focus-visible { outline: 2px solid var(--pb-interactive); outline-offset: -2px }
+      & output { display: block; padding: 13px 0; color: var(--pb-text-secondary); font-size: 13px; overflow-wrap: anywhere }
+      @media (any-pointer: coarse) { & td button, & .partial button { min-height: 44px } }
+    }
+  </style>
+  <h1>Issue Search</h1>
+  <p>Night Signal #12 · Ember Press · 2024</p>
+  <div role="tablist" aria-label="Results">
+    {% for name in panels %}
+      <button type="button" role="tab" aria-selected="{{ 'true' if loop.first else 'false' }}"
+              tabindex="{{ 0 if loop.first else -1 }}" id="tab-{{ name }}" aria-controls="panel-{{ name }}">{{ name }} <span>{{ panels[name]|length }}</span></button>
+    {% endfor %}
+  </div>
+  <div class="partial"><div><strong>Partial results</strong> · Atlas did not respond.</div>
+    <button type="button" data-show-new></button>
+  </div>
+  {% for name, rows in panels.items() %}
+    <div id="panel-{{ name }}" role="tabpanel" tabindex="0" aria-labelledby="tab-{{ name }}" {% if not loop.first %}hidden{% endif %}>
+      <table class="downloads-table" aria-label="{{ name }}">
+        <thead><tr>
+          {% for column in columns %}{{ sort_header(column, applied, none) }}{% endfor %}
+        </tr></thead>
+        <tbody>{% for row in rows %}{{ result(row) }}{% endfor %}</tbody>
+      </table>
+      <template>{% for row in arrivals[name] %}{{ result(row) }}{% endfor %}</template>
+    </div>
+  {% endfor %}
+  <output>Sample releases only. Actions stay in this preview.</output>
+</section>
+<script type="module">
+  import { mountLocalSort } from "/static/js/table-sort.js?v={{ version }}";
+  const host = document.querySelector("[data-issue-fixture]");
+  const tabs = Array.from(host.querySelectorAll('[role="tab"]'));
+  const output = host.querySelector("output");
+  const hint = output.textContent;
+  function showSelection(panel) {
+    const selected = panel.querySelector("tr[data-selected] button");
+    if (selected) {
+      output.dataset.target = selected.value;
+      output.textContent = selected.textContent + " · " + selected.dataset.description + " · Preview only";
+    } else {
+      delete output.dataset.target;
+      output.textContent = hint;
+    }
+  }
+
+  const show = host.querySelector("[data-show-new]");
+  let pending = 0;
+  const batches = tabs.map(tab => {
+    const panel = host.querySelector("#" + tab.getAttribute("aria-controls"));
+    const table = panel.querySelector("table");
+    const controller = mountLocalSort(table);
+    const arrivals = panel.querySelector("template").content.querySelectorAll("tr");
+    const known = new Set(Array.from(table.tBodies[0].rows, row => row.dataset.rowKey));
+    for (const row of arrivals) known.add(row.dataset.rowKey);
+    pending += known.size - table.tBodies[0].rows.length;
+    table.addEventListener("click", event => {
+      const action = event.target.closest("tbody button");
+      if (!action) return;
+      table.querySelector("tr[data-selected]")?.removeAttribute("data-selected");
+      action.closest("tr").setAttribute("data-selected", "");
+      showSelection(panel);
+    });
+    return () => {
+      controller.accept(arrivals);
+      tab.querySelector("span").textContent = table.tBodies[0].rows.length;
+    };
+  });
+  show.textContent = "Show " + pending + " new";
+  show.addEventListener("click", () => {
+    batches.forEach(accept => accept());
+    show.hidden = true;
+    host.querySelector('[aria-selected="true"]').focus();
+  }, { once: true });
+  function activate(target) {
+    for (const tab of tabs) {
+      tab.setAttribute("aria-selected", String(tab === target));
+      tab.tabIndex = tab === target ? 0 : -1;
+      const panel = host.querySelector("#" + tab.getAttribute("aria-controls"));
+      panel.hidden = tab !== target;
+      if (!panel.hidden) showSelection(panel);
+    }
+    target.focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => activate(tab));
+    tab.addEventListener("keydown", event => {
+      const next = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      activate(tabs[(next + tabs.length) % tabs.length]);
+    });
+  });
+  host.setAttribute("data-ready", "");
+</script>

@@ -6,6 +6,7 @@ import shutil
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 
 from fastapi import APIRouter, Query, Request
@@ -20,6 +21,8 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
 from pullbox.ui.library_presenters import (
+    LIBRARY_COLUMNS,
+    LIBRARY_DEFAULT_SORT,
     LibraryBreadcrumbView,
     LibraryBrowserCatalogEntry,
     LibraryBrowserRowView,
@@ -30,7 +33,6 @@ from pullbox.ui.library_presenters import (
     LibraryStatStripItemView,
     LibraryWorkspaceView,
     library_browser_empty_state,
-    library_browser_sort_value,
     library_clamp_browse_path,
     library_file_format_label,
     library_file_type_tone,
@@ -39,8 +41,8 @@ from pullbox.ui.library_presenters import (
     library_is_convertible_file_format,
     library_mix_label,
     library_stat_tone,
-    normalize_library_browser_sort,
 )
+from pullbox.ui.table_sorting import normalize_sort, order_rows
 
 router = APIRouter()
 
@@ -58,7 +60,6 @@ __all__ = [
     "build_library_workspace_view",
     "library",
     "library_browser_empty_state",
-    "library_browser_sort_value",
     "library_clamp_browse_path",
     "library_file_format_label",
     "library_file_type_tone",
@@ -70,7 +71,6 @@ __all__ = [
     "load_library_browser_catalog_entries",
     "load_library_file_summary",
     "load_library_series_preview_metrics",
-    "normalize_library_browser_sort",
 ]
 
 _GetTemplates = Callable[[], Jinja2Templates]
@@ -120,7 +120,6 @@ def configure_library_routes(
     _format_filesize = format_filesize
     _format_localtime = format_localtime
     _dashboard_gauge_offset = dashboard_gauge_offset
-    get_templates().env.globals["library_href"] = library_href
 
 
 def _templates() -> Jinja2Templates:
@@ -399,7 +398,7 @@ def build_library_browser_snapshot(
     tuple[LibraryBreadcrumbView, ...],
     tuple[LibraryBrowserRowView, ...],
 ]:
-    """Return a read-only browser snapshot for the current library path."""
+    """Return the allowed catalog snapshot using the workspace's normalized sort."""
     if current_path is None or active_root is None:
         return False, "", "No root configured", (), (), ()
 
@@ -407,10 +406,6 @@ def build_library_browser_snapshot(
     resolved_current = current_path.expanduser().resolve()
     if not resolved_current.exists() or not resolved_current.is_dir():
         return False, str(resolved_current), "Configured root is unavailable", (), (), ()
-
-    normalized_sort = normalize_library_browser_sort(browser_sort)
-    sort_field = normalized_sort.lstrip("-")
-    sort_desc = normalized_sort.startswith("-")
 
     enabled_root_paths = tuple(
         Path(root.path).expanduser().resolve(strict=False) for root in library_roots if root.enabled
@@ -465,7 +460,7 @@ def build_library_browser_snapshot(
         file_children_by_parent,
     ):
         for entries in child_entries.values():
-            entries.sort(key=lambda item: item[0].name.lower())
+            entries.sort(key=lambda item: (item[0].name.lower(), str(item[0])))
 
     def _child_entries(
         path_obj: Path,
@@ -515,7 +510,7 @@ def build_library_browser_snapshot(
             path=str(node_path),
             kind="root" if node_path == root_path else "folder",
             root_path=str(root_path),
-            href=library_href(node_path, normalized_sort),
+            href=library_href(node_path, browser_sort),
             is_root=node_path == root_path,
             has_children=bool(children),
             is_active=node_path == resolved_current,
@@ -553,7 +548,7 @@ def build_library_browser_snapshot(
         LibraryBreadcrumbView(
             key=f"crumb-{index}",
             label=(path.name or str(path)),
-            href=library_href(path, normalized_sort),
+            href=library_href(path, browser_sort),
             is_current=index == len(breadcrumb_paths) - 1,
         )
         for index, path in enumerate(breadcrumb_paths)
@@ -579,14 +574,14 @@ def build_library_browser_snapshot(
                 items=item_count,
                 size=size_bytes,
                 type="folder",
-                modified=modified_value or datetime.min.replace(tzinfo=UTC),
+                modified=modified_value,
                 row=LibraryBrowserRowView(
                     key=f"row-dir-{index}",
                     name=name,
                     path=str(entry_path),
                     kind="folder",
                     root_path=str(resolved_root),
-                    href=library_href(entry_path, normalized_sort),
+                    href=library_href(entry_path, browser_sort),
                     is_folder=True,
                     file_format=None,
                     is_convertible=False,
@@ -612,10 +607,10 @@ def build_library_browser_snapshot(
             LibraryBrowserSortableRow(
                 group=1,
                 name=name.lower(),
-                items=0,
+                items=None,
                 size=file_size,
                 type=type_label.lower(),
-                modified=modified_at or datetime.min.replace(tzinfo=UTC),
+                modified=modified_at,
                 row=LibraryBrowserRowView(
                     key=f"row-file-{index}",
                     name=name,
@@ -638,20 +633,7 @@ def build_library_browser_snapshot(
             )
         )
 
-    rows = [
-        row_data.row
-        for row_data in sorted(
-            sortable_rows,
-            key=lambda row_data: (
-                row_data.group,
-                library_browser_sort_value(row_data, sort_field),
-                row_data.name,
-            ),
-            reverse=sort_desc,
-        )
-    ]
-    if sort_desc:
-        rows.sort(key=lambda row: 0 if row.is_folder else 1)
+    ordered = order_rows(sortable_rows, LIBRARY_COLUMNS, browser_sort, group=lambda row: row.group)
 
     return (
         True,
@@ -659,7 +641,7 @@ def build_library_browser_snapshot(
         total_mix_label,
         tree_nodes,
         breadcrumbs,
-        tuple(rows),
+        tuple(item.row for item in ordered),
     )
 
 
@@ -691,7 +673,9 @@ async def build_library_workspace_view(
         allowed_roots=root_candidates,
         default_root=comics_dir,
     )
-    normalized_browser_sort = normalize_library_browser_sort(browser_sort)
+    normalized_browser_sort = normalize_sort(
+        LIBRARY_COLUMNS, browser_sort, default=LIBRARY_DEFAULT_SORT
+    )
     root_path = active_root
 
     series_count_stmt = select(func.count(Series.id)).where(Series.path.is_not(None))
@@ -888,7 +872,7 @@ async def library(
     user: AuthenticatedUser,
     session: DbSession,
     path: str | None = Query(None),
-    sort: str = Query("name"),
+    sort: str = Query(LIBRARY_DEFAULT_SORT),
 ) -> Response:
     """Render the library page with read-only stats."""
     from pullbox.services.library_service import get_comics_directory
@@ -962,6 +946,8 @@ async def library(
             total_size_bytes=total_size_bytes,
             format_counts=format_counts,
             library_view=library_view,
+            library_columns=LIBRARY_COLUMNS,
+            library_sort_href=partial(library_href, library_view.current_path),
             rename_templates=rename_templates,
             utility_trash_folder=utility_browse_paths["trash_folder"],
         ),

@@ -6,12 +6,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Protocol
+from urllib.parse import urlencode
 
 import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import ColumnElement, String, and_, case, func, select
+from sqlalchemy import ColumnElement, SQLColumnExpression, String, and_, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from starlette.responses import Response
@@ -27,6 +28,7 @@ from pullbox.services.download_history_classification import (
     DOWNLOAD_QUEUE_STATES as _DOWNLOAD_QUEUE_STATES,
 )
 from pullbox.services.download_history_classification import (
+    cancelled_download_clause,
     download_history_clause,
     post_processing_failure_clause,
     post_processing_history_clause,
@@ -37,6 +39,7 @@ from pullbox.services.submission_guard import awaiting_client, recovery_status
 from pullbox.ui.download_queue_names import QueueNames
 from pullbox.ui.formatters import format_filesize
 from pullbox.ui.history_identity import edition_caption, history_match
+from pullbox.ui.table_sorting import SortColumn, normalize_sort, sort_binding
 
 logger = structlog.get_logger(__name__)
 
@@ -59,7 +62,59 @@ _DOWNLOAD_QUEUE_FINALIZATION_TOKENS = frozenset(
     }
 )
 _DOWNLOAD_HISTORY_PER_PAGE = 25
-_DOWNLOAD_HISTORY_SORT_OPTIONS = {"title", "issue", "status", "client", "size", "updated_at"}
+DOWNLOAD_HISTORY_DEFAULT_SORT = "-updated_at"
+
+# PostgreSQL stores native enums while SQLite stores their names. Compare text
+# on both engines to avoid enum declaration order and mixed types in CASE.
+_HISTORY_STATUS = case(
+    (cancelled_download_clause(), "cancelled"),
+    (DownloadHistory.state == DownloadState.COMPLETED, "completed"),
+    (DownloadHistory.state == DownloadState.FAILED, "failed"),
+    else_=cast(DownloadHistory.state, String),
+)
+type _HistoryBinding = tuple[SQLColumnExpression[object], ...]
+DOWNLOAD_HISTORY_COLUMNS: tuple[SortColumn[_HistoryBinding], ...] = (
+    SortColumn("title", "Release", first="asc", binding=(func.lower(DownloadHistory.title),)),
+    SortColumn(
+        "issue",
+        "Issue",
+        first="asc",
+        binding=(
+            func.lower(Series.sort_title),
+            Issue.issue_number,
+            func.coalesce(Issue.issue_number_text, ""),
+        ),
+    ),
+    SortColumn(
+        "status",
+        "Status",
+        kind="rank",
+        first="desc",
+        binding=(_HISTORY_STATUS, DownloadHistory.updated_at),
+    ),
+    SortColumn(
+        "client",
+        "Client",
+        first="asc",
+        binding=(cast(DownloadHistory.download_client, String), DownloadHistory.updated_at),
+    ),
+    SortColumn(
+        "size",
+        "Size",
+        kind="bytes",
+        align="right",
+        first="desc",
+        binding=(DownloadHistory.file_size,),
+    ),
+    SortColumn(
+        "updated_at",
+        "Updated",
+        kind="datetime",
+        align="right",
+        first="desc",
+        binding=(DownloadHistory.updated_at,),
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -199,58 +254,14 @@ async def get_download_history_count(session: AsyncSession) -> int:
     ).scalar_one()
 
 
-def normalize_download_history_sort(sort: str | None) -> str:
-    """Return a safe downloads history sort key."""
-    if not sort:
-        return "-updated_at"
-    field = sort.lstrip("-")
-    if field not in _DOWNLOAD_HISTORY_SORT_OPTIONS:
-        return "-updated_at"
-    return f"-{field}" if sort.startswith("-") else field
-
-
-def get_download_history_order_by(sort: str) -> list[ColumnElement[object]]:
-    """Build stable order clauses for downloads history sorting."""
-    normalized_sort = normalize_download_history_sort(sort)
-    sort_desc = normalized_sort.startswith("-")
-    sort_field = normalized_sort.lstrip("-")
-
-    status_sort = case(
-        (
-            and_(
-                DownloadHistory.state == DownloadState.FAILED,
-                DownloadHistory.error_message == "Cancelled by user",
-            ),
-            "cancelled",
-        ),
-        (DownloadHistory.state == DownloadState.COMPLETED, "completed"),
-        (DownloadHistory.state == DownloadState.FAILED, "failed"),
-        else_=DownloadHistory.state.cast(String),
-    )
-
-    # SQLAlchemy column types (InstrumentedAttribute, Case, UnaryExpression)
-    # don't align with ColumnElement in mypy's view, so use Any for the
-    # intermediate sort map and cast to the return type.
-    sort_map: dict[str, list[object]] = {
-        "title": [DownloadHistory.title],
-        "issue": [
-            func.lower(Series.sort_title),
-            Issue.issue_number,
-            func.coalesce(Issue.issue_number_text, ""),
-        ],
-        "status": [status_sort, DownloadHistory.updated_at],
-        "client": [DownloadHistory.download_client, DownloadHistory.updated_at],
-        "size": [DownloadHistory.file_size],
-        "updated_at": [DownloadHistory.updated_at],
-    }
-    sort_columns = sort_map.get(sort_field, [DownloadHistory.updated_at])
-
-    order_by: list[ColumnElement[object]] = []
-    for col in sort_columns:
-        column: ColumnElement[object] = col  # type: ignore[assignment]
-        order_by.append(column.desc().nullslast() if sort_desc else column.asc().nullslast())
-    order_by.append(DownloadHistory.id.desc())  # type: ignore[arg-type]
-    return order_by
+def get_download_history_order_by(applied: str) -> list[SQLColumnExpression[object]]:
+    """Apply the normalized order before paging. Only directional keys reverse."""
+    expressions = sort_binding(DOWNLOAD_HISTORY_COLUMNS, applied)
+    descending = applied.startswith("-")
+    return [
+        *((expr.desc() if descending else expr.asc()).nulls_last() for expr in expressions),
+        DownloadHistory.id.desc(),
+    ]
 
 
 def get_download_history_filters(
@@ -842,7 +853,9 @@ async def load_download_history_context(
     if history_id is not None:
         history_filters.append(DownloadHistory.id == history_id)
     normalized_search_query = search_query.strip()
-    normalized_sort = normalize_download_history_sort(sort)
+    normalized_sort = normalize_sort(
+        DOWNLOAD_HISTORY_COLUMNS, sort, default=DOWNLOAD_HISTORY_DEFAULT_SORT
+    )
     client_result = await session.execute(
         select(DownloadClientConfig).order_by(
             DownloadClientConfig.priority, DownloadClientConfig.name
@@ -949,7 +962,25 @@ async def load_download_history_context(
     history_items = list(history_result.unique().scalars().all())
     history_client_labels = await build_download_history_client_labels(session, history_items)
 
+    def history_href(intent: str | None = None, *, poll: bool = False) -> str:
+        """Share the accepted filters across sorting, paging and background refresh."""
+        params = {"page": str(page)} if poll else {"tab": "history"}
+        if status:
+            params["status"] = status
+        if client:
+            params["client"] = client
+        if normalized_search_query:
+            params["search"] = normalized_search_query
+        if history_id:
+            params["history_id"] = str(history_id)
+        if intent or normalized_sort != DOWNLOAD_HISTORY_DEFAULT_SORT:
+            params["sort"] = intent or normalized_sort
+        path = "/htmx/downloads/history" if poll else "/downloads"
+        return f"{path}?{urlencode(params)}"
+
     return {
+        "history_href": history_href,
+        "history_columns": DOWNLOAD_HISTORY_COLUMNS,
         "history_items": history_items,
         "history_id": history_id,
         "retry_barriers": await retry_barriers(session, history_items),
@@ -996,7 +1027,7 @@ async def downloads(
     status: str | None = Query(None),
     client: str | None = Query(None),
     search: str = Query(""),
-    sort: str = Query("-updated_at"),
+    sort: str = Query(DOWNLOAD_HISTORY_DEFAULT_SORT),
     page: int = Query(1, ge=1),
     recovery: RecoveryTarget = None,
     history_id: RecoveryTarget = None,
@@ -1072,7 +1103,7 @@ async def htmx_download_history(
     status: str | None = Query(None),
     client: str | None = Query(None),
     search: str = Query(""),
-    sort: str = Query("-updated_at"),
+    sort: str = Query(DOWNLOAD_HISTORY_DEFAULT_SORT),
     page: int = Query(1, ge=1),
     history_id: RecoveryTarget = None,
 ) -> Response:

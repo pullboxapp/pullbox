@@ -19,7 +19,8 @@ import json
 import os
 import re
 import sys
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -66,36 +67,47 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
+    from typing import Any
 
 os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-search-results-ui")
 
 
-def test_manual_direct_connect_cooldown_ui_contract() -> None:
-    root = Path(__file__).resolve().parents[2]
-    modal = (root / "src/pullbox/ui/templates/partials/issue_search_modal.html").read_text()
-    script = (root / "src/pullbox/ui/static/js/pullbox.js").read_text()
+def _row_action(html: str) -> dict[str, Any]:
+    (action,) = re.findall(r"data-release-action='([^']+)'", html)
+    return json.loads(action)
 
-    assert 'data-testid="issue-search-dc-status"' in modal
-    assert 'aria-live="polite"' in modal
+
+@pytest.mark.asyncio
+async def test_manual_direct_connect_cooldown_ui_contract(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    issue_id = await _create_issue(_db_factory)
+    page = await client.get(f"/issues/{issue_id}/search")
+    script = Path("src/pullbox/ui/static/js/issue-search.js").read_text(encoding="utf-8")
+
+    assert page.status_code == 200
+    assert re.search(r'data-testid="issue-search-dc-status"[^>]*aria-live="polite"', page.text)
     assert (
         "Direct Connect search will resume in "
         "{seconds} seconds to respect the 45-second hub cooldown."
     ) in script
-    assert "/dc-search-status" in script
-    assert "/dc-search-results" in script
+    assert '"dc-search-status"' in script and '"dc-search-results"' in script
     assert "AbortController" in script
 
 
-def test_manual_direct_connect_result_uses_opaque_queue_route() -> None:
-    root = Path(__file__).resolve().parents[2]
-    result = (root / "src/pullbox/ui/templates/partials/issue_dc_search_results.html").read_text()
-    script = (root / "src/pullbox/ui/static/js/pullbox.js").read_text()
-
-    assert 'data-dc-route-token="{{ row.route_token }}"' in result
-    assert '@click="grabRelease($el)"' in result
-    assert "AirDC++ queueing is enabled in the next acquisition stage" not in result
-    assert 'endpoint = "/api/v1/issues/" + cfg.issueId + "/dc-grab"' in script
-    assert "payload = { dc_route_token: dcRouteToken }" in script
+@pytest.mark.asyncio
+async def test_manual_direct_connect_result_uses_opaque_queue_route(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    candidate = _dc_candidate(7)
+    html = await _dc_stream_rows(client, _db_factory, matched=(candidate,))
+    (token,) = re.findall(r'data-dc-route-token="([^"]+)"', html)
+    assert _row_action(html)["result"] == {"dc_route_token": token}
+    assert candidate.release.download_url not in html
+    assert candidate.route.tth not in html
+    assert "AirDC++ queueing is enabled in the next acquisition stage" not in html
+    script = Path("src/pullbox/ui/static/js/issue-search-actions.js").read_text(encoding="utf-8")
+    assert "dc_route_token" in script and '"dc-grab"' in script
 
 
 @pytest.mark.asyncio
@@ -319,27 +331,19 @@ def _dc_candidate(config_id: int, title: str = "Batman 001 (2016).cbz") -> DcVal
 
 
 @pytest.mark.asyncio
-async def test_dc_metadata_conflict_displays_the_review_reason(client: AsyncClient) -> None:
-    from dataclasses import replace
-
+async def test_dc_metadata_conflict_displays_the_review_reason(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+) -> None:
     from pullbox.models.library import MatchConfidence
-    from pullbox.ui.series_detail_routes import _templates
 
     result = _dc_candidate(7)
     reason = "Binding differs: expected hardcover, found trade paperback."
     review = replace(result.validation, confidence=MatchConfidence.LOW, review_reason=reason)
     candidate = replace(result, validation=review)
-    html = (
-        _templates()
-        .get_template("partials/issue_dc_search_results.html")
-        .render(
-            issue={"id": 1, "series_id": 2},
-            csrf_token="test",
-            dc_rows=[{"candidate": candidate, "route_token": "test"}],
-            outcome={"matched": [candidate], "rejected": [], "partial": False},
-        )
-    )
-    assert reason in html
+    html = await _dc_stream_rows(client, _db_factory, matched=(candidate,))
+    assert f"<small>{reason}</small>" in html
+    assert f"<p>{reason}</p>" in html and "data-inspector-content" in html
+    assert reason in _row_action(html)["review"]["message"]
     assert 'pill-warning">Low' in html
 
 
@@ -515,19 +519,21 @@ async def test_dc_rejected_grab_requires_explicit_eligible_override(
                 assert (await session.scalars(select(DownloadHistory))).all() == []
 
 
-@pytest.mark.asyncio
-async def test_dc_stream_offers_override_only_for_semantic_rejections(client, _db_factory):
+async def _dc_stream_rows(
+    client: AsyncClient,
+    _db_factory: async_sessionmaker[AsyncSession],
+    *,
+    matched: tuple[DcValidatedCandidate, ...] = (),
+    rejected: tuple[DcValidatedCandidate, ...] = (),
+) -> str:
     issue_id = await _create_issue(_db_factory)
     coordinator = AsyncMock()
     coordinator.search.return_value = DcSearchOutcome(
-        matched=(),
-        rejected=(
-            _dc_candidate(7, "Superman 001 (2016).cbz"),
-            _dc_candidate(7, "Batman 001-005 (2016).cbz"),
-        ),
+        matched=matched,
+        rejected=rejected,
         client_summaries=(),
-        raw_count=2,
-        deduplicated_count=2,
+        raw_count=len(matched) + len(rejected),
+        deduplicated_count=len(matched) + len(rejected),
         dropped_count=0,
         elapsed_ms=5,
         partial=False,
@@ -553,12 +559,27 @@ async def test_dc_stream_offers_override_only_for_semantic_rejections(client, _d
         stream = await client.get(f"/htmx/issues/{issue_id}/dc-search-results")
     assert stream.status_code == 200
     final = json.loads([f for f in stream.text.split("\n\n") if f.startswith("data: ")][-1][6:])
-    html = final["html"]
-    assert html.count("data-dc-route-token=") == 1
-    assert 'data-dc-override="true"' in html
-    assert '@click="grabRejectedRelease($el)"' in html
-    assert "Grab anyway" in html
-    assert "Cannot override" in html
+    return final["html"]
+
+
+@pytest.mark.asyncio
+async def test_dc_stream_offers_override_only_for_semantic_rejections(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    semantic = _dc_candidate(7, "Superman 001 (2016).cbz")
+    pack = _dc_candidate(7, "Batman 001-005 (2016).cbz")
+    html = await _dc_stream_rows(client, _db_factory, rejected=(semantic, pack))
+    rows = re.findall(r'<tr[^>]*data-group="rejected"[^>]*>(.*?)</tr>', html, re.S)
+    eligible, blocked = rows
+    assert semantic.release.title in eligible and pack.release.title in blocked
+    action = _row_action(eligible)
+    (token,) = re.findall(r'data-dc-route-token="([^"]+)"', eligible)
+    assert 'data-dc-override="true"' in eligible
+    assert action["result"] == {"dc_route_token": token, "override_rejection": True}
+    assert action["review"]["confirmText"] == "Grab anyway"
+    assert semantic.validation.rejection_reason in action["review"]["message"]
+    assert "data-grab-blocked>Cannot override" in blocked
+    assert "data-dc-route-token" not in blocked and "data-release-action" not in blocked
 
 
 @pytest.mark.asyncio
@@ -639,6 +660,32 @@ async def test_manual_dc_stream_extends_only_its_own_history_once(client, _db_fa
 
 
 @pytest.mark.asyncio
+async def test_dedicated_search_page_keeps_context_without_searching_on_render(
+    client: AsyncClient, _db_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    issue_id = await _create_issue(_db_factory)
+    path = f"/issues/{issue_id}/search"
+    with patch("pullbox.api.v1.issues._run_issue_search") as search:
+        page = await client.get(path, params={"origin": "series", "return_query": "page=3&q=A+B"})
+        search.assert_not_called()
+    assert page.status_code == 200
+    assert 'data-testid="issue-search-page"' in page.text
+    assert f"/series/1?page=3&amp;q=A+B#issue-search-origin-{issue_id}" in page.text
+    assert "Batman" in page.text
+    assert "issue-search.js" in page.text
+    assert 'data-testid="issue-search-modal"' not in page.text
+    assert page.text.count('data-local-sort="size"') == 2
+    assert page.text.count('role="tabpanel"') == 2
+    assert (await client.get("/issues/99999/search")).status_code == 404
+    assert (await client.get(path, params={"release_selection": "{}"})).status_code == 409
+    fallback = await client.get(path, params={"origin": "https://other.invalid"})
+    assert f"/issues/{issue_id}#issue-search-origin-{issue_id}" in fallback.text
+    old = await client.get(f"/issues/{issue_id}?replacement=search")
+    assert old.status_code == 303
+    assert old.headers["location"] == path
+
+
+@pytest.mark.asyncio
 async def test_htmx_search_results_returns_partial(
     client: AsyncClient,
     _db_factory: async_sessionmaker[AsyncSession],
@@ -671,7 +718,10 @@ async def test_htmx_search_results_returns_partial(
     html = resp.text
     assert 'data-testid="issue-search-results"' in html
     assert 'data-testid="issue-search-results-summary"' in html
-    assert 'data-testid="issue-search-results-table"' in html
+    assert "data-search-batch" in html
+    assert "data-row-key=" in html and "data-sort-values=" in html
+    assert 'data-group="matches"' in html and 'data-group="rejected"' in html
+    assert "sortBy(" not in html
     # Should contain at least one result title
     assert "Batman 001 (2016).cbz" in html
 
@@ -683,6 +733,10 @@ async def test_confidence_badges_rendered(
 ) -> None:
     """HTML response contains confidence badge CSS classes for matched results."""
     issue_id = await _create_issue(_db_factory)
+    async with _db_factory() as session:
+        issue = await session.get_one(Issue, issue_id)
+        issue.store_date = date(2016, 6, 15)
+        await session.commit()
 
     mock_results = [
         _make_release("Batman 001 (2016).cbz"),  # HIGH (exact + year)
@@ -706,8 +760,8 @@ async def test_confidence_badges_rendered(
 
     assert resp.status_code == 200
     html = resp.text
-    assert "pill-success" in html
-    assert "pill-warning" in html
+    assert 'pill-success">High' in html
+    assert 'pill-warning">Medium' in html
 
 
 @pytest.mark.asyncio
@@ -715,13 +769,18 @@ async def test_grab_button_present_for_matched(
     client: AsyncClient,
     _db_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """Matched results have Grab; rejected results have an explicit override."""
+    """Each Grab targets its own source, and a rejected release needs an explicit override."""
     issue_id = await _create_issue(_db_factory)
 
-    mock_results = [
-        _make_release("Batman 001 (2016).cbz", indexer_id=42),  # match
-        _make_release("Superman 005 (2020).cbr"),  # reject
-    ]
+    match = _make_release("Batman 001 (2016).cbz", indexer_id=42)
+    mirror = replace(
+        match,
+        indexer_name="Mirror",
+        indexer_id=23,
+        download_url="https://mirror.example.com/dl/batman",
+    )
+    rejected = _make_release("Superman 005 (2020).cbr", indexer_id=17)
+    mock_results = [rejected, match, mirror]
 
     mock_registry = AsyncMock()
     with (
@@ -740,16 +799,34 @@ async def test_grab_button_present_for_matched(
 
     assert resp.status_code == 200
     html = resp.text
-    # Matched results should have a grab button
-    assert "Grab" in html
-    assert "window.issueSearchResultActions" in html
-    assert '@click="grabRelease($el)"' in html
-    assert '@click="blockRelease($el)"' in html
-    assert 'data-indexer-id="42"' in html
-    # Rejected results should show rejection info and an explicit manual override
-    assert "Rejected" in html
-    assert "Grab anyway" in html
-    assert '@click="grabRejectedRelease($el)"' in html
+    # Equal titles from two providers must keep their own action and inspector.
+    rows = re.findall(
+        r'<tr\b[^>]*data-testid="issue-search-results-(matched|rejected)-row"[^>]*>(.*?)</tr>',
+        html,
+        re.S,
+    )
+    assert [kind for kind, _ in rows] == ["matched", "matched", "rejected"]
+    for (kind, row), release in zip(rows, [match, mirror, rejected], strict=True):
+        (button,) = re.findall(r"<button\b[^>]*data-release-action=[^>]*>", row)
+        action = _row_action(button)
+        assert f"<td>{release.indexer_name}</td>" in row
+        assert action["issueId"] == issue_id
+        assert action["result"]["indexer_id"] == release.indexer_id
+        assert action["result"]["download_url"] == release.download_url
+        assert ('data-rejection-reason="' in button) == (kind == "rejected")
+        assert f'data-indexer-id="{release.indexer_id}"' in button
+        assert f'data-indexer="{release.indexer_name}"' in button
+        assert f'data-title="{release.title}"' in button
+        assert f'data-url="{release.download_url}"' in button
+        (inspector,) = re.findall(r"<template data-inspector-content>(.*?)</template>", row, re.S)
+        if kind == "matched":
+            assert "data-grab-label>Grab</span>" in row and action["review"] is None
+            assert f'data-block-title="{release.title}"' in inspector
+        else:
+            assert "Rejected" in row and "data-block-title" not in row
+            assert "data-grab-label>Review</span>" in row and 'aria-haspopup="dialog"' in button
+            assert action["review"]["confirmText"] == "Grab anyway"
+            assert action["rejection"] and action["rejection"] in action["review"]["message"]
 
 
 @pytest.mark.asyncio
@@ -833,13 +910,13 @@ async def test_direct_result_uses_unified_table_and_server_issued_grab_identity(
 
     assert response.status_code == 200
     html = response.text
-    assert "Source <span" in html
-    assert "GetComics" in html
-    assert "Direct" in html
+    assert "<td>GetComics</td>" in html and "<td>Direct</td>" in html
+    assert "<dt>Source</dt><dd>GetComics · Direct</dd>" in html
     assert "Issue 1" in html
     assert "CBZ" in html
     assert "Digital" in html
-    assert re.search(r'data-direct-attempt="\d+"', html)
+    (attempt,) = re.findall(r'data-direct-attempt="(\d+)"', html)
+    assert _row_action(html)["result"] == {"direct_attempt_id": int(attempt)}
     log_id = int(re.search(r'data-search-log-id="(\d+)"', html)[1])
     from pullbox.models.search_log import SearchLog
 
@@ -848,10 +925,10 @@ async def test_direct_result_uses_unified_table_and_server_issued_grab_identity(
         assert record.details["best_match"]["source_kind"] == "direct"
         assert record.details["best_match"]["indexer"] == "GetComics"
         assert record.details["best_match"]["confidence"] == record.best_confidence
-    assert "direct://candidate/" not in html
+    assert "direct://candidate/" not in html and release.download_url not in html
 
-    script = Path("src/pullbox/ui/static/js/pullbox.js").read_text(encoding="utf-8")
-    assert '"/direct-grab"' in script
+    script = Path("src/pullbox/ui/static/js/issue-search-actions.js").read_text(encoding="utf-8")
+    assert '"direct-grab"' in script
     assert "direct_attempt_id" in script
 
 
@@ -1078,3 +1155,46 @@ async def test_result_counts_in_header(
     assert 'data-testid="issue-search-results-summary"' in html
     assert re.search(r">\s*1\s*</span>\s*matched", html)
     assert re.search(r">\s*2\s*</span>\s*rejected", html)
+
+
+def test_result_identity_is_scoped_and_sorting_uses_typed_values() -> None:
+    from pullbox.ui.issue_search import dc_release, release_row
+
+    issue = {"id": 11, "series_id": 3, "issue_number": 1}
+    item = {
+        "title": "Batman 001.cbz",
+        "download_url": "https://indexer.invalid/1",
+        "indexer_id": 1,
+        "indexer_name": "Atlas",
+        "size_bytes": 0,
+        "confidence": "high",
+        "quality_score": 2,
+        "method": "Usenet",
+        "match_details": {"parsed_issue": 1},
+        "auto_grabbable": True,
+    }
+    row = release_row(item, issue=issue, rejected=False)
+    assert row.key == release_row(item, issue=issue, rejected=False, search_log_id=7).key
+    assert "indexer.invalid" not in row.key
+    mirror = release_row(
+        dict(item, indexer_id=2, confidence="low", size_bytes=None, quality_score=99),
+        issue=issue,
+        rejected=False,
+    )
+    assert mirror.key != row.key
+    assert row.sort_values["size"] == 0 and mirror.sort_values["size"] is None
+    assert row.sort_values["confidence"] > mirror.sort_values["confidence"]
+    dc = _dc_candidate(7)
+    first = dc_release(dc, issue=issue, token="first", rejected=False)
+    later = dc_release(dc, issue=issue, token="second", rejected=False)
+    assert first.key == later.key and first.action != later.action
+
+
+def test_bad_provider_info_link_does_not_discard_the_search() -> None:
+    from pullbox.ui.issue_search import release_row
+
+    issue = {"id": 11, "series_id": 3, "issue_number": 1}
+    item = {"title": "Batman 001.cbz", "method": "Usenet", "indexer_name": "Atlas"}
+    for url in ("https://[broken", "https:", "mailto:someone@example.com"):
+        row = release_row({**item, "info_url": url}, issue=issue, rejected=False)
+        assert not row.item.get("info_url")

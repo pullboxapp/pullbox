@@ -1,3 +1,4 @@
+{% from "components/issue_search_link.html" import issue_search_link with context %}
 <section class="modal-panel library-browser-modal library-browser-modal--compact"
          data-return-focus="intervention-approve-{{ pending_id }}"
          x-data="{% if series_link_offer %}interventionSeriesLink({{ series_link_offer.series_id }}, {{ series_link_offer.sources|tojson|forceescape }}, {{ series_link_offer.edition_query|tojson|forceescape }}){% else %}{ reviewing: false, picking: false, linked: false }{% endif %}"
@@ -39,10 +40,8 @@
     <button type="button" class="btn-ghost" x-show="!picking" @click="$el.closest('dialog').close()"
             {% if rechecked and not one_shot %}x-init="$nextTick(() => $el.focus())"{% endif %}>Close</button>
     {% if issue_id %}
-    <form x-show="!picking && !linked" method="get" action="/issues/{{ issue_id }}" hx-boost="false">
-      <input type="hidden" name="replacement" value="search">
-      <button type="submit" class="btn-ghost">Find another result</button>
-    </form>
+    <a x-show="!picking && !linked" class="btn-ghost" {{ issue_search_link(issue_id, "intervention") }}
+       :href="recoverySearchUrl({{ issue_id }})">Find alternative</a>
     {% endif %}
     {% if series_link_offer %}
     <button type="button" class="btn-ghost" x-ref="pick" x-show="!picking && !linked" @click="pick()">{{ series_link_offer.label }}</button>

@@ -45,9 +45,9 @@ async def test_lettered_issues_remain_distinct_in_library_and_search_controls(
 
     response = await authenticated_client.get(f"/series/{series_id}")
     assert response.status_code == 200
-    for number in ["13A", "13B", "13C"]:
-        assert f"#{number}" in response.text
-        assert f'issueNum: "{number}"' in response.text.replace("&#34;", '"')
+    for issue, number in zip(issues, ["13A", "13B", "13C"], strict=True):
+        assert f'aria-label="Manual search for Gen13 (1996) #{number}"' in response.text
+        assert f'href="/issues/{issue.id}/search?origin=series"' in response.text
     detail = await authenticated_client.get(f"/issues/{issue_id}")
     assert detail.status_code == 200
     assert "#13A" in detail.text
@@ -308,10 +308,15 @@ class TestSeriesDetailRouteContracts:
         assert 'data-testid="series-delete-summary"' in response.text
         assert 'data-testid="series-delete-options-header"' in response.text
         assert 'data-testid="series-delete-options-panel"' in response.text
-        assert 'data-testid="issue-search-modal"' in response.text
-        assert 'data-testid="issue-search-modal-footer-close"' in response.text
-        assert 'data-testid="issue-search-modal-stats"' in response.text
-        assert 'data-testid="issue-search-modal-footer-meta"' in response.text
+        assert 'data-testid="issue-search-modal"' not in response.text
+        assert 'id="issue-search-controller"' not in response.text
+        links = re.findall(
+            r'<a\b[^>]*data-testid="series-issue-manual-search"[^>]*>', response.text
+        )
+        assert links
+        for link in links:
+            assert re.search(r'href="/issues/\d+/search\?origin=series"', link)
+            assert 'hx-boost="false"' in link
         assert 'data-testid="header-donations-button"' in response.text
         assert 'data-testid="header-theme-toggle"' in response.text
         assert 'data-testid="live-updates-toggle"' not in response.text
@@ -668,7 +673,7 @@ class TestSeriesDetailRouteContracts:
     async def test_series_detail_stops_sync_polling_and_reenables_refresh(self) -> None:
         script = Path("src/pullbox/ui/static/js/pullbox.js").read_text(encoding="utf-8")
         detail_start = script.index("function seriesDetailPage(config)")
-        detail_end = script.index("function issueSearchModal", detail_start)
+        detail_end = script.index("function seriesReadingInteractionActive", detail_start)
         detail_script = script[detail_start:detail_end]
 
         assert "metadataSyncing: false" in detail_script

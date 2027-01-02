@@ -103,8 +103,8 @@ class SeriesDetailPage(BasePage):
         return self.page.locator("[data-testid='series-detail-delete-modal']").first
 
     @property
-    def search_modal(self) -> Locator:
-        return self.page.locator("[data-testid='issue-search-modal']").first
+    def search_page(self) -> Locator:
+        return self.page.locator("[data-testid='issue-search-page']").first
 
     @property
     def footer(self) -> Locator:
@@ -148,13 +148,13 @@ class SeriesDetailPage(BasePage):
     def delete_folder_checked(self) -> bool:
         return self.page.locator("[data-testid='series-delete-folders']").first.is_checked()
 
-    def open_manual_search_modal(self) -> None:
+    def open_manual_search_page(self) -> None:
         self.page.locator("[data-testid='series-issue-manual-search']").first.click()
-        self.search_modal.wait_for(state="visible", timeout=5000)
+        self.search_page.wait_for(state="visible", timeout=5000)
 
-    def close_manual_search_modal(self) -> None:
-        self.page.locator("[data-testid='issue-search-close']").first.click()
-        self.search_modal.wait_for(state="hidden", timeout=5000)
+    def return_from_search(self) -> None:
+        self.page.get_by_test_id("issue-search-back").click()
+        self.search_page.wait_for(state="hidden", timeout=5000)
 
     def select_issue_status_filter(self, value: str) -> None:
         self.select_dropdown_option("series-detail-issues-status-select", value)

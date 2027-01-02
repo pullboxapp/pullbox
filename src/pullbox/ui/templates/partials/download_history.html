@@ -1,14 +1,5 @@
 {% from "components/search_field.html" import search_field %}
 {% from "components/dropdown_select.html" import dropdown_select %}
-{% set _hist_qs = "?page=" ~ page %}
-{% if status_filter %}{% set _hist_qs = _hist_qs ~ "&status=" ~ status_filter %}{% endif %}
-{% if client_filter %}{% set _hist_qs = _hist_qs ~ "&client=" ~ client_filter %}{% endif %}
-{% if search_query %}{% set _hist_qs = _hist_qs ~ "&search=" ~ (search_query|urlencode) %}{% endif %}
-{% if sort and sort != "-updated_at" %}{% set _hist_qs = _hist_qs ~ "&sort=" ~ sort %}{% endif %}
-{% set history_gauge_total = history_total if history_total > 0 else 1 %}
-{% set history_completed_offset = (113.1 * (1 - (history_completed_count / history_gauge_total)))|round(1) %}
-{% set history_failed_offset = (113.1 * (1 - (history_failed_count / history_gauge_total)))|round(1) %}
-{% set history_cancelled_offset = (113.1 * (1 - (history_cancelled_count / history_gauge_total)))|round(1) %}
 
 <section
   id="downloads-content"
@@ -35,6 +26,7 @@
     <div class="downloads-table-wrap">
       <form
         id="downloads-history-filter-form"
+        data-submit-on-search-clear
         data-testid="downloads-history-toolbar"
         class="series-toolbar-frame downloads-history-toolbar"
         autocomplete="off"
@@ -48,6 +40,7 @@
         hx-trigger="submit"
       >
         <input type="hidden" name="tab" value="history">
+        {% if history_id %}<input type="hidden" name="history_id" value="{{ history_id }}">{% endif %}
         <input id="downloads-history-sort-input" type="hidden" name="sort" value="{{ sort }}">
         <div class="series-toolbar-body">
           <div class="series-toolbar-browse">

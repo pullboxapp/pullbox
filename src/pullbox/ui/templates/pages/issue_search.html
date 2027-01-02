@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% from "components/sort_header.html" import sort_header %}
+{% from "components/issue_search_actions.html" import acquisition_status %}
+{% from "components/page_dock.html" import status_dock %}
+{% set designation = target.issue_number|issue_num(target.issue_number_text) %}
+{% block title %}Issue Search · {{ target.series_title }} #{{ designation }} — {{ instance_name() }}{% endblock %}
+{% block content %}
+<section class="issue-workspace" data-testid="issue-search-page" aria-labelledby="issue-search-heading"
+         data-issue-id="{{ target.issue_id }}" aria-busy="true" hx-history="false"
+         {% if release_selection %}data-release-selection='{{ release_selection|tojson }}'{% endif %}>
+  <header>
+    <a href="{{ back_url }}" hx-boost="false" data-testid="issue-search-back" class="issue-back">
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+      {{ back_label }}
+    </a>
+    <h1 id="issue-search-heading">Issue <span>Search</span></h1>
+    <p>{{ target.series_title }} #{{ designation }}{% if target.publisher %} · {{ target.publisher }}{% endif %}{% if target.series_year %} · {{ target.series_year }}{% endif %}</p>
+  </header>
+  <div class="issue-toolbar">
+    <div role="tablist" aria-label="Search results">
+      {% for group in ("matches", "rejected") %}
+        <button type="button" role="tab" aria-selected="{{ 'true' if loop.first else 'false' }}"
+                tabindex="{{ 0 if loop.first else -1 }}" id="tab-{{ group }}" aria-controls="panel-{{ group }}">
+          {{ group|capitalize }} <span>0</span>
+        </button>
+      {% endfor %}
+    </div>
+    <label class="issue-filter">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+      <input type="search" placeholder="Filter results" aria-label="Filter results">
+    </label>
+  </div>
+  <div class="issue-updates">
+    <span data-search-status role="status">Searching sources…</span>
+    <span data-testid="issue-search-dc-status" aria-live="polite"></span>
+    <div data-search-failures></div>
+    <button type="button" class="btn-secondary btn-sm" data-show-new hidden></button>
+  </div>
+  {{ acquisition_status() }}
+  <div class="issue-results" data-testid="issue-search-results">
+    {% for group in ("matches", "rejected") %}
+      <div role="tabpanel" id="panel-{{ group }}" aria-labelledby="tab-{{ group }}" tabindex="0"
+           {% if not loop.first %}hidden{% endif %}>
+        <table class="downloads-table issue-candidates" data-testid="issue-search-results-table" aria-label="{{ group|capitalize }}">
+          <thead>
+            <tr>{% for column in columns %}{{ sort_header(column, none, none) }}{% endfor %}</tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div class="issue-no-results" data-empty hidden></div>
+      </div>
+    {% endfor %}
+    <aside data-release-inspector aria-labelledby="release-inspector-title" hidden>
+      <div class="issue-inspector-heading">
+        <h2 id="release-inspector-title">Release details</h2>
+        <button type="button" aria-label="Close details" data-close-inspector class="btn-ghost btn-sm">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+      <div data-release-content></div>
+    </aside>
+  </div>
+  <noscript>Enable JavaScript to search configured sources.</noscript>
+</section>
+{% endblock %}
+{% block footer_dock %}
+  {{ status_dock([{"label":"Issue", "value":"#" ~ designation},
+                  {"label":"Matches", "value":"0", "value_id":"issue-search-matches"},
+                  {"label":"Rejected", "value":"0", "value_id":"issue-search-rejected"}]) }}
+{% endblock %}
+{% block scripts %}
+<script type="module" src="/static/js/issue-search.js?v={{ app_shell_asset_version }}"></script>
+{% endblock %}

@@ -1,0 +1,47 @@
+{# A destination builds a link or targeted HTMX command. Explicit None selects local ordering. #}
+{% set paths = {
+  none: "M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4",
+  "ascending": "M12 21V3m-8 8 8-8 8 8",
+  "descending": "M12 3v18m-8-8 8 8 8-8"
+} %}
+{% macro sort_header(column, applied, href, test_id=none, control_id=none, target=none) -%}
+  {%- set order, intent = column.transition(applied) -%}
+  <th scope="col" class="sort-header{% if column.align == 'right' %} sort-header--right{% endif %}"
+      {% if order %}aria-sort="{{ order }}"{% endif %}>
+    {% if intent %}
+      {% set labels = {
+        column.key: column.label ~ ", sort ascending",
+        "-" ~ column.key: column.label ~ ", sort descending"
+      } %}
+      {% if target %}
+      <button type="button" value="{{ intent }}" hx-get="{{ href(intent) }}"
+         hx-target="{{ target }}" hx-swap="outerHTML" hx-sync="{{ target }}:replace" hx-push-url="true"
+      {% elif href is none %}
+        {% set states = {} %}
+        {% for field in ("", column.key, "-" ~ column.key) %}
+          {% set direction, action = column.transition(field) %}
+          {% set _ = states.update({field: {
+            "order": direction, "next": action, "label": labels[action], "path": paths[direction]
+          }}) %}
+        {% endfor %}
+      <button type="button" value="{{ intent }}" data-local-sort="{{ column.key }}"
+         data-sort-states='{{ states|tojson }}'
+      {% else %}
+      <a href="{{ href(intent) }}"
+      {% endif %}
+         class="sort-header__control"
+         {% if control_id %}id="{{ control_id }}"{% endif %}
+         {% if test_id %}data-testid="{{ test_id }}"{% endif %}
+         aria-label="{{ labels[intent] }}">
+        <span>{{ column.label }}</span>
+        <svg class="sort-header__marker" width="16" height="16" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+             stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="{{ paths[order] }}"/>
+        </svg>
+      {% if target or href is none %}</button>{% else %}</a>{% endif %}
+    {% else %}
+      <span class="sort-header__label">{{ column.label }}</span>
+    {% endif %}
+  </th>
+{%- endmacro %}

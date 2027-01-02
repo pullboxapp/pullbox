@@ -47,9 +47,9 @@ def test_lettered_issues_keep_exact_labels_between_library_and_detail(
     table = page.get_by_test_id("series-detail-issues-table")
     for number in ["13A", "13B", "13C"]:
         expect(table).to_contain_text(f"#{number}")
-    assert "13A" in page.locator(f"#issue-{issue_id}").get_by_test_id(
-        "series-issue-manual-search"
-    ).get_attribute("@click")
+    search = page.locator(f"#issue-{issue_id}").get_by_test_id("series-issue-manual-search")
+    expect(search).to_have_accessible_name("Manual search for Gen13 Lettered Fixture #13A")
+    expect(search).to_have_attribute("href", f"/issues/{issue_id}/search?origin=series")
     output = Path(__file__).resolve().parents[2] / "test-results/lettered-issues"
     output.mkdir(parents=True, exist_ok=True)
     table.screenshot(path=str(output / f"{browser_name}-series.png"))

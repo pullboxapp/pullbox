@@ -56,19 +56,11 @@ class IssueDetailPage(BasePage):
 
     @property
     def search_region(self) -> Locator:
-        return self.page.locator("[data-testid='issue-search-modal']").first
-
-    @property
-    def search_empty_state(self) -> Locator:
-        return self.page.locator("[data-testid='issue-search-results-empty-state']").first
+        return self.page.get_by_test_id("issue-search-page")
 
     @property
     def search_results(self) -> Locator:
         return self.page.locator("[data-testid='issue-search-results']").first
-
-    @property
-    def search_results_empty_state(self) -> Locator:
-        return self.page.locator("[data-testid='issue-search-results-empty-state']").first
 
     @property
     def file_browser_modal(self) -> Locator:
@@ -150,34 +142,15 @@ class IssueDetailPage(BasePage):
         self.file_browser_modal.wait_for(state="hidden", timeout=5000)
 
     def run_manual_search(self) -> None:
-        """Open the manual search modal and wait for results to load."""
-        self.page.locator("[data-testid='issue-action-manual-search']").first.click()
+        """Navigate through the real manual-search link and wait for its results."""
+        self.page.get_by_test_id("issue-action-manual-search").click()
         self.search_region.wait_for(state="visible", timeout=5000)
-        self.page.wait_for_function(
-            """() => {
-                const modal = document.querySelector("[data-testid='issue-search-modal']");
-                if (!modal) return false;
+        self.search_results.wait_for(state="visible", timeout=10000)
 
-                const isVisible = (node) => Boolean(
-                    node
-                    && window.getComputedStyle(node).display !== "none"
-                    && window.getComputedStyle(node).visibility !== "hidden"
-                    && node.getClientRects().length > 0
-                );
-
-                const loading = modal.querySelector(".issue-search-loading-state");
-                const results = modal.querySelector("[data-testid='issue-search-results']");
-                const emptyState = modal.querySelector("[data-testid='issue-search-results-empty-state']");
-
-                return !isVisible(loading) && (isVisible(results) || isVisible(emptyState));
-            }""",
-            timeout=10000,
-        )
-
-    def close_manual_search(self) -> None:
-        """Close the manual search modal."""
-        self.page.locator("[data-testid='issue-search-close']").first.click()
-        self.search_region.wait_for(state="hidden", timeout=5000)
+    def return_from_search(self) -> None:
+        """Use the dedicated page's link back to this issue."""
+        self.search_region.get_by_test_id("issue-search-back").click()
+        self.wait_until_ready()
 
     def toggle_status(self) -> None:
         """Toggle the issue status and wait for the detail page to reload."""

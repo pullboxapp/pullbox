@@ -780,22 +780,6 @@ window.PullboxImportEventSources = _importEventSourceRegistry;
   window.pbHideTooltip = dismissTooltip;
 })();
 
-/** Show a loading skeleton in the issue search results panel. */
-function showSearchLoading() {
-  var panel = document.getElementById("issue-search-panel");
-  if (panel) {
-    panel.innerHTML =
-      '<div class="rounded-xl bg-pb-card border border-pb-border p-8 text-center space-y-3">' +
-      '<svg class="w-8 h-8 mx-auto text-pb-interactive animate-spin" fill="none" viewBox="0 0 24 24">' +
-      '<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/>' +
-      '<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>' +
-      "</svg>" +
-      '<p class="text-sm text-pb-text-sec">Searching indexers\u2026</p>' +
-      '<p class="text-xs text-pb-text-dim">This may take up to 30 seconds depending on your indexer configuration.</p>' +
-      "</div>";
-  }
-}
-
 function readCsrfTokenFromBody() {
   try {
     var raw = document.body.getAttribute("hx-headers");
@@ -14885,201 +14869,6 @@ function _markBlockedAction(button) {
   button.classList.add("opacity-50", "cursor-not-allowed");
 }
 
-function issueSearchResultActions(config) {
-  var cfg = config || {};
-
-  return {
-    grabbing: false,
-    grabbed: false,
-    blocking: false,
-    blocked: false,
-
-    csrfToken: function () {
-      return cfg.csrfToken || readCsrfTokenFromBody();
-    },
-
-    dispatchToast: function (message, level) {
-      if (typeof showToast === "function") {
-        showToast({ message: message, level: level });
-      }
-    },
-
-    grabRelease: async function (button) {
-      var self = this;
-      if (self.grabbing || self.grabbed || self.blocked) {
-        return;
-      }
-
-      if (cfg.hasLibraryFile) {
-        self.grabbing = true;
-        var confirmed = await pbConfirm({
-          title: "Download replacement?",
-          message: "The selected download will replace the current library file after validation. The current file stays in place until replacement succeeds. Cancel leaves it unchanged.",
-          confirmText: "Download replacement",
-          destructive: true,
-        });
-        self.grabbing = false;
-        if (!confirmed) return;
-      }
-
-      var directAttemptId = parseInt(button.dataset.directAttempt, 10) || 0;
-      var dcRouteToken = button.dataset.dcRouteToken || "";
-      var host = document.getElementById("issue-search-controller");
-      var modal = cfg.releaseSelection && host && window.Alpine ? window.Alpine.$data(host) : null;
-      if (modal && modal.grabBusy) return;
-      var endpoint = "/api/v1/issues/" + cfg.issueId + "/grab";
-      var payload = {
-        download_url: button.dataset.url,
-        indexer_name: button.dataset.indexer,
-        indexer_id: parseInt(button.dataset.indexerId, 10) || null,
-        title: button.dataset.title,
-        is_torrent: button.dataset.torrent === "true",
-        file_size: parseInt(button.dataset.size, 10) || 0,
-        search_log_id: cfg.searchLogId,
-      };
-      if (directAttemptId) {
-        endpoint = "/api/v1/issues/" + cfg.issueId + "/direct-grab";
-        payload = { direct_attempt_id: directAttemptId };
-      } else if (dcRouteToken) {
-        endpoint = "/api/v1/issues/" + cfg.issueId + "/dc-grab";
-        payload = { dc_route_token: dcRouteToken };
-        if (button.dataset.dcOverride === "true") payload.override_rejection = true;
-        if (cfg.hasLibraryFile) payload.replace_existing_file = true;
-      }
-      if (cfg.releaseSelection) {
-        endpoint = "/api/v1/whats-new/grab";
-        payload = { selection: cfg.releaseSelection, result: payload };
-        modal.grabBusy = true;
-        modal.searchError = "";
-      }
-
-      self.grabbing = true;
-      fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": self.csrfToken(),
-        },
-        body: JSON.stringify(payload),
-      })
-        .then(function (response) {
-          if (response.ok) {
-            if (dcRouteToken) self.grabbed = true;
-            self.dispatchToast(
-              directAttemptId || dcRouteToken
-                ? "Direct download queued"
-                : "Grabbed successfully",
-              "success"
-            );
-            self.grabbing = false;
-            if (modal) return modal.refreshDiscoveryIssue().then(function () { modal.close(); });
-            return;
-          }
-
-          return _readJsonBody(response)
-            .then(function (data) {
-              throw new Error(
-                _extractApiErrorMessage(response, data, "Grab failed: " + response.status)
-              );
-            })
-            .catch(function (error) {
-              if (error instanceof Error) {
-                throw error;
-              }
-              throw new Error("Grab failed: " + response.status);
-            });
-        })
-        .catch(function (error) {
-          self.grabbing = false;
-          if (modal) {
-            modal.searchError = error.message || "Grab failed. Try another result.";
-            modal.refreshDiscoveryIssue().catch(function () {});
-          }
-          self.dispatchToast(error.message || "Grab failed", "error");
-        })
-        .finally(function () {
-          self.grabbing = false;
-          if (modal) modal.grabBusy = false;
-        });
-    },
-
-    grabRejectedRelease: function (button) {
-      var self = this;
-      if (self.grabbing || self.grabbed || self.blocked) {
-        return;
-      }
-
-      var reason = button.dataset.rejectionReason || "Pullbox rejected this result.";
-      var isDirect = Boolean(parseInt(button.dataset.directAttempt, 10) || 0);
-      var isDc = Boolean(button.dataset.dcRouteToken);
-      self.grabbing = true;
-      pbConfirm({
-        title: "Grab Rejected Result",
-        message:
-          "Pullbox rejected this result: " +
-          reason +
-          (isDc
-            ? " If you continue, Pullbox will queue this file in AirDC++. File safety and metadata checks still apply before import."
-            : isDirect
-            ? " If you continue, Pullbox will plan and queue this direct result anyway."
-            : " If you continue, Pullbox will send it to your download client anyway."),
-        confirmText: "Grab anyway",
-        destructive: false,
-      }).then(function (ok) {
-        self.grabbing = false;
-        if (!ok) {
-          return;
-        }
-        self.grabRelease(button);
-      });
-    },
-
-    blockRelease: function (button) {
-      var self = this;
-      if (self.grabbing || self.blocking || self.blocked) {
-        return;
-      }
-
-      pbConfirm({
-        title: "Block Release",
-        message: "Add this release to the blocklist? It won't appear in future search results.",
-        confirmText: "Block",
-      }).then(function (ok) {
-        if (!ok) {
-          return;
-        }
-
-        self.blocking = true;
-        _postBlocklist("/api/v1/blocklist", self.csrfToken(), {
-          release_title: button.dataset.blockTitle,
-          series_id: cfg.seriesId,
-          issue_id: cfg.issueId,
-        })
-          .then(function (result) {
-            self.blocked = true;
-            var row = button.closest("tr");
-            if (row) {
-              row.style.opacity = "0.35";
-              row.style.transition = "opacity 300ms";
-            }
-            self.dispatchToast(
-              result.alreadyBlocked ? "Already blocked." : "Release blocked.",
-              "success"
-            );
-          })
-          .catch(function (error) {
-            self.dispatchToast(error.message || "Failed to block release.", "error");
-          })
-          .finally(function () {
-            self.blocking = false;
-          });
-      });
-    },
-  };
-}
-
-window.issueSearchResultActions = issueSearchResultActions;
-
 function downloadsPage(config) {
   var cfg = config || {};
 
@@ -16514,7 +16303,10 @@ function _resetRemoteSearchField(root, input) {
   _cancelSearchFieldTimer(root);
 
   var hxGet = form.getAttribute("hx-get");
-  if (hxGet && window.htmx) {
+  if (form.hasAttribute("data-submit-on-search-clear")) {
+    // Clear follows the same synchronized request as typing or choosing a filter.
+    form.requestSubmit();
+  } else if (hxGet && window.htmx) {
     var formData = new FormData(form);
     if (input.name) {
       formData.set(input.name, "");
@@ -20650,14 +20442,11 @@ function issueDetailPage(config) {
       readerMixin(cfg).init.call(this);
       var url = new URL(window.location.href);
       var action = url.searchParams.get("replacement");
-      if (action !== "search" && action !== "import") return;
+      if (action !== "import") return;
       this.replacementAction = action;
       url.searchParams.delete("replacement");
       window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-      this.$nextTick(() => {
-        if (action === "search") this.openManualSearchModal();
-        else this.openImportFileBrowser();
-      });
+      this.$nextTick(() => this.openImportFileBrowser());
     },
     coverModalOpen: false,
     coverModalUrl: "",
@@ -20703,19 +20492,6 @@ function issueDetailPage(config) {
       if (typeof showToast === "function") {
         showToast({ message: message, level: level });
       }
-    },
-
-    openManualSearchModal: function () {
-      window.dispatchEvent(
-        new CustomEvent("open-search", {
-          detail: {
-            issueId: cfg.issueId,
-            issueNum: cfg.issueNum,
-            seriesTitle: cfg.seriesTitle,
-            seriesYear: cfg.seriesYear,
-          },
-        })
-      );
     },
 
     triggerIssueSearch: function () {
@@ -21588,10 +21364,6 @@ function seriesDetailPage(config) {
       this.issueSearchState = next;
     },
 
-    openIssueManualSearch: function (detail) {
-      window.dispatchEvent(new CustomEvent("open-search", { detail: detail }));
-    },
-
     runIssueAutoSearch: function (issue) {
       var self = this;
       if (!issue || !issue.id || self.isIssueAutoSearching(issue.id)) return;
@@ -21831,14 +21603,6 @@ function seriesIssuesPanel() {
       }
       return data.runIssueAutoSearch(issue);
     },
-
-    openIssueManualSearch: function (detail) {
-      var data = this.pageData();
-      if (!data || typeof data.openIssueManualSearch !== "function") {
-        return;
-      }
-      return data.openIssueManualSearch(detail);
-    },
   };
 }
 
@@ -21853,280 +21617,21 @@ window.pullboxSeriesIssuesCanPoll = function () {
   return !document.hidden && window.pullboxLiveUpdatesEnabled() && !seriesReadingInteractionActive();
 };
 
-function issueSearchModal() {
-  return {
-    searchOpen: false,
-    searchIssueId: null,
-    searchIssueNum: "",
-    searchSeriesTitle: "",
-    searchSeriesYear: "",
-    searching: false,
-    searchError: "",
-    releaseSelection: null,
-    searchTrigger: null,
-    grabBusy: false,
-    searchSequence: 0,
-    swapListener: null,
-    dcSearching: false,
-    dcVisualMessage: "",
-    dcLiveMessage: "",
-    dcAbortController: null,
-
-    selectionQuery: function () {
-      return this.releaseSelection ? "?release_selection=" + encodeURIComponent(JSON.stringify(this.releaseSelection)) : "";
-    },
-
-    refreshDiscoveryIssue: async function () {
-      if (!this.releaseSelection) return;
-      var response = await fetch("/api/v1/whats-new/issue-state", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-CSRF-Token": readCsrfTokenFromBody() },
-        body: JSON.stringify(this.releaseSelection),
-      });
-      var body = await _readJsonBody(response);
-      if (!response.ok) throw new Error(_extractApiErrorMessage(response, body, "Reload What's New to recheck this issue."));
-      document.querySelectorAll('[data-discovery-issue="' + body.issue_id + '"]').forEach(function (cell) {
-        var badge = cell.querySelector('[data-testid="whats-new-issue-state"]');
-        if (badge) {
-          badge.textContent = body.label;
-          badge.classList.toggle("badge-success", body.state === "owned");
-          badge.classList.toggle("badge-muted", body.state !== "owned");
-        }
-        var trigger = cell.querySelector('[data-testid="whats-new-grab"]');
-        if (trigger) {
-          trigger.disabled = body.state !== "missing";
-          trigger.setAttribute("aria-disabled", String(trigger.disabled));
-        }
-      });
-    },
-
-    trapSearchFocus: function (event) {
-      var dialog = this.$refs.searchDialog;
-      var nodes = Array.from(dialog.querySelectorAll('button:not([disabled]), a[href], input:not([disabled]), [tabindex="0"]')).filter(function (el) { return el.getClientRects().length; });
-      if (!nodes.length) { event.preventDefault(); dialog.focus(); return; }
-      var first = nodes[0], last = nodes[nodes.length - 1];
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
-        event.preventDefault(); last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault(); first.focus();
-      }
-    },
-
-    clearDcSearch: function () {
-      if (this.dcAbortController) {
-        this.dcAbortController.abort();
-        this.dcAbortController = null;
-      }
-      this.dcSearching = false;
-      this.dcVisualMessage = "";
-      this.dcLiveMessage = "";
-      var results = document.getElementById("issue-search-dc-results");
-      if (results) {
-        results.innerHTML = "";
-      }
-    },
-
-    applyDcProgress: function (progress) {
-      var state = progress && progress.state;
-      if (state === "cooldown") {
-        var seconds = Number(progress.remaining_seconds) || 0;
-        var template = "Direct Connect search will resume in {seconds} seconds to respect the 45-second hub cooldown.";
-        this.dcVisualMessage = template.replace("{seconds}", String(seconds));
-        if (!this.dcLiveMessage || this.dcLiveMessage.indexOf("cooldown") === -1) {
-          this.dcLiveMessage = this.dcVisualMessage;
-        }
-        return;
-      }
-      if (state === "starting") {
-        this.dcVisualMessage = "Waiting for AirDC++ to send the search…";
-        this.dcLiveMessage = "Direct Connect search started.";
-      } else if (state === "queued") {
-        this.dcVisualMessage = "AirDC++ queued this search to protect its hub connections. Pullbox will keep collecting results when it is sent.";
-      } else if (state === "collecting") {
-        this.dcVisualMessage = "Collecting Direct Connect results…";
-      } else if (state === "finishing") {
-        this.dcVisualMessage = "Finishing the search…";
-      } else if (state === "zero_hubs") {
-        this.dcVisualMessage = "AirDC++ is connected, but it doesn't have any open hubs to search. Open AirDC++ to check your hub connections.";
-      } else if (state === "failed") {
-        this.dcVisualMessage = "Direct Connect search is temporarily unavailable. Existing results are still available.";
-      }
-    },
-
-    consumeDcStream: async function (response) {
-      if (!response.body) {
-        throw new Error("Direct Connect search stream is unavailable");
-      }
-      var reader = response.body.getReader();
-      var decoder = new TextDecoder();
-      var buffer = "";
-      while (true) {
-        var chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true });
-        var frames = buffer.split("\n\n");
-        buffer = frames.pop() || "";
-        for (var i = 0; i < frames.length; i += 1) {
-          var dataLine = frames[i].split("\n").find(function (line) {
-            return line.indexOf("data: ") === 0;
-          });
-          if (!dataLine) continue;
-          var event = JSON.parse(dataLine.slice(6));
-          if (event.kind === "progress") {
-            this.applyDcProgress(event.progress);
-          } else if (event.kind === "results") {
-            var target = document.getElementById("issue-search-dc-results");
-            if (target) {
-              target.innerHTML = event.html;
-              if (window.htmx) window.htmx.process(target);
-              if (window.Alpine && typeof window.Alpine.initTree === "function") {
-                window.Alpine.initTree(target);
-              }
-            }
-            this.dcLiveMessage = event.summary;
-          }
-        }
-      }
-    },
-
-    startDcSearch: async function () {
-      this.clearDcSearch();
-      this.dcAbortController = new AbortController();
-      var signal = this.dcAbortController.signal;
-      var base = "/htmx/issues/" + this.searchIssueId;
-      var stats = document.getElementById("issue-search-modal-stats");
-      var searchLogId = stats && stats.dataset.searchLogId;
-      try {
-        var statusResponse = await fetch(base + "/dc-search-status" + this.selectionQuery(), {
-          credentials: "same-origin",
-          headers: { Accept: "application/json" },
-          signal: signal,
-        });
-        if (!statusResponse.ok) return;
-        var status = await statusResponse.json();
-        if (!status.available) return;
-        this.dcSearching = true;
-        if (status.remaining_seconds > 0) {
-          this.applyDcProgress({
-            state: "cooldown",
-            remaining_seconds: status.remaining_seconds,
-          });
-        } else {
-          this.applyDcProgress({ state: "starting" });
-        }
-        var params = new URLSearchParams(this.selectionQuery());
-        if (searchLogId) params.set("search_log_id", searchLogId);
-        var response = await fetch(base + "/dc-search-results" + (params.size ? "?" + params : ""), {
-          credentials: "same-origin",
-          headers: { Accept: "text/event-stream" },
-          signal: signal,
-        });
-        if (!response.ok) throw new Error("Direct Connect search failed");
-        await this.consumeDcStream(response);
-      } catch (error) {
-        if (!signal.aborted) {
-          this.applyDcProgress({ state: "failed" });
-        }
-      } finally {
-        if (!signal.aborted) {
-          this.dcSearching = false;
-        }
-        this.dcAbortController = null;
-      }
-    },
-
-    resetMeta: function () {
-      var stats = document.getElementById("issue-search-modal-stats");
-      if (stats) {
-        stats.innerHTML = "";
-        delete stats.dataset.searchLogId;
-      }
-      var footerMeta = document.getElementById("issue-search-modal-footer-meta");
-      if (footerMeta) {
-        footerMeta.textContent = "";
-      }
-    },
-
-    clearSwapListener: function () {
-      if (!this.swapListener) {
-        return;
-      }
-      document.removeEventListener("htmx:afterSwap", this.swapListener);
-      this.swapListener = null;
-    },
-
-    open: function (detail) {
-      if (typeof window.pbHideTooltip === "function") {
-        window.pbHideTooltip();
-      }
-      this.clearSwapListener();
-      this.clearDcSearch();
-      this.releaseSelection = detail.releaseSelection || null;
-      this.searchTrigger = detail.trigger || document.activeElement;
-      this.searchError = "";
-      this.searchSequence += 1;
-      var sequence = this.searchSequence;
-      this.searchIssueId = detail.issueId;
-      this.searchIssueNum = detail.issueNum;
-      this.searchSeriesTitle = detail.seriesTitle;
-      this.searchSeriesYear = detail.seriesYear;
-      this.searchOpen = true;
-      this.searching = true;
-      this.$nextTick(() => this.$refs.searchDialog.focus());
-      this.resetMeta();
-      var body = document.getElementById("issue-search-modal-body");
-      if (body) {
-        body.innerHTML = "";
-      }
-      var self = this;
-      this.swapListener = function (event) {
-        if (self.searchOpen && sequence === self.searchSequence && event.detail && event.detail.target && event.detail.target.id === "issue-search-modal-body") {
-          self.searching = false;
-          self.clearSwapListener();
-          self.startDcSearch();
-        }
-      };
-      document.addEventListener("htmx:afterSwap", this.swapListener);
-      setTimeout(function () {
-        if (!self.searchOpen || sequence !== self.searchSequence) return;
-        performHtmxSwap("GET", "/htmx/issues/" + self.searchIssueId + "/search-results" + self.selectionQuery(), {
-          source: body,
-          target: "#issue-search-modal-body",
-          swap: "innerHTML",
-          // Indexer fan-out and deep fallback can outlast ordinary UI swaps.
-          timeoutMs: 180000,
-        }).catch(function (error) {
-          if (!self.searchOpen || sequence !== self.searchSequence) return;
-          self.searching = false;
-          self.clearSwapListener();
-          var xhr = error && error.xhr;
-          var detail;
-          try { detail = JSON.parse(xhr.responseText).detail; } catch (_) {}
-          self.searchError = typeof detail === "string" ? detail : "Search failed. Close and try again, or check your search settings.";
-        });
-      }, 0);
-    },
-
-    close: function () {
-      this.searchSequence += 1;
-      var body = document.getElementById("issue-search-modal-body");
-      if (body && window.htmx) htmx.trigger(body, "htmx:abort");
-      this.searchOpen = false;
-      this.searching = false;
-      this.clearSwapListener();
-      this.clearDcSearch();
-      this.resetMeta();
-      var trigger = this.searchTrigger;
-      if (trigger && trigger.isConnected) {
-        if (trigger.disabled) {
-          var cell = trigger.closest("[data-discovery-issue]");
-          trigger = cell && cell.querySelector('[data-testid="whats-new-local-issue"]');
-        }
-        if (trigger) this.$nextTick(function () { trigger.focus(); });
-      }
-    },
-  };
+// Dialog fragments are fetched separately from the queue whose filters we must restore.
+function recoverySearchUrl(issueId, fromHistory = false) {
+  var query = new URLSearchParams({ origin: fromHistory ? "post-processing" : "intervention" });
+  if (location.search) query.set("return_query", location.search.slice(1));
+  return "/issues/" + issueId + "/search?" + query;
 }
+
+// Return to a visible action for the originating issue, including a newly queued release.
+document.addEventListener("pullbox:shell-ready", function () {
+  var match = /^#issue-search-origin-(\d+)$/.exec(location.hash);
+  if (!match || document.activeElement !== document.body) return;
+  var links = document.querySelectorAll('[data-issue-search-origin="' + match[1] + '"]');
+  var target = Array.from(links).find(function (el) { return el.getClientRects().length; });
+  if (target) target.focus();
+});
 
 /* ── Theme Management ─────────────────────────────────────────────── */
 
@@ -22235,6 +21740,68 @@ function importHistoryRefreshEnabled() {
   return !importHistoryToolbarActive();
 }
 
+// Each swappable results region names the toolbar that owns its query.
+function _sortFormFor(target) {
+  var id = target?.dataset?.sortForm;
+  return id ? document.getElementById(id) : null;
+}
+
+// Capture intent before hx-sync="...:replace" aborts the previous request.
+// Only the response bundle changes the applied sort, rows, metrics and dock.
+document.body.addEventListener("htmx:confirm", function (event) {
+  var detail = event.detail;
+  var form = _sortFormFor(detail.target);
+  if (!form) return;
+  var source = detail.elt;
+  var isSort = source.matches("button.sort-header__control");
+  if (isSort ? !detail.target.contains(source) : !form.contains(source)) return;
+
+  _cancelSearchFieldTimer(form.querySelector("[data-search-field]"));
+  var pending = form.__sortQuery;
+  var params = new URLSearchParams();
+  new FormData(form).forEach(function (value, key) {
+    if (value !== "") params.append(key, value);
+  });
+  var sort = isSort ? source.value : (pending ? pending.sort : params.get("sort"));
+  params.set("sort", sort);
+  var path = form.getAttribute("hx-get") + "?" + params.toString();
+  if (pending && pending.path === path) {
+    event.preventDefault();
+    return;
+  }
+
+  var query = { path: path, sort: sort };
+  form.__sortQuery = query;
+  source.addEventListener("htmx:configRequest", function (e) {
+    e.detail.path = path;
+    e.detail.parameters = {};
+  }, { once: true });
+  source.addEventListener("htmx:beforeSend", function (e) {
+    e.detail.xhr.addEventListener("loadend", function () {
+      if (form.__sortQuery === query) delete form.__sortQuery;
+    }, { once: true });
+  }, { once: true });
+});
+
+document.body.addEventListener("htmx:beforeSend", function (event) {
+  var button = event.detail.elt;
+  if (!button.matches("button.sort-header__control")) return;
+  button.setAttribute("aria-busy", "true");
+  button.setAttribute("aria-disabled", "true");
+  var timer = window.setTimeout(function () {
+    button.setAttribute("data-waiting", "");
+  }, 200);
+  // Clear before HTMX snapshots the old page for Back and Forward.
+  var xhr = event.detail.xhr;
+  xhr.addEventListener("readystatechange", function () {
+    if (xhr.readyState !== XMLHttpRequest.DONE) return;
+    window.clearTimeout(timer);
+    button.removeAttribute("aria-busy");
+    button.removeAttribute("aria-disabled");
+    button.removeAttribute("data-waiting");
+  });
+});
+
 function downloadsHistoryToolbarActive() {
   var toolbar = document.querySelector("[data-testid='downloads-history-toolbar']");
   if (!toolbar) {
@@ -22263,7 +21830,7 @@ function downloadsHistoryResultsActive() {
   }
 
   try {
-    return results.matches(":hover");
+    return results.contains(document.activeElement) || results.matches(":hover");
   } catch (_) {
     return false;
   }
@@ -23342,6 +22909,23 @@ function retryableDatabaseError(xhr) {
 // Redirect the swap to #content so the shell remains stable.
 // Also serves as safety fallback: if response lacks #content, do a full page load.
 document.body.addEventListener("htmx:beforeSwap", function (e) {
+  // A scheduled poll may have started before the user entered the table.
+  var request = e.detail.requestConfig;
+  var target = e.detail.target;
+  if (target?.id === "downloads-history-results" && request?.elt === target &&
+      !request.triggeringEvent && !downloadsHistoryRefreshEnabled()) {
+    e.detail.shouldSwap = false;
+    return;
+  }
+  // HTMX restores matching IDs. An empty result has no replacement header.
+  if (target?.dataset?.sortForm && e.detail.shouldSwap && request?.elt === document.activeElement &&
+      request.elt.matches("button.sort-header__control")) {
+    e.detail.xhr.addEventListener("loadend", function () {
+      if (document.activeElement === document.body) {
+        document.getElementById(target.id)?.querySelector("[data-sort-empty]")?.focus();
+      }
+    }, { once: true });
+  }
   if (retryableDatabaseError(e.detail.xhr)) {
     e.detail.shouldSwap = false;
     return;
@@ -23436,6 +23020,12 @@ function _syncFooterDockFromResponse(responseText) {
 document.addEventListener("htmx:afterSwap", function (e) {
   initializePreparedAlpineSwap(e.detail || {});
   var swappedTarget = resolveHtmxLiveTarget(e.detail.target);
+  // HTMX restores focus by ID with scrolling disabled. A new scroll container
+  // starts at its left edge, which can hide the active heading on narrow screens.
+  var focused = document.activeElement;
+  if (focused?.matches(".sort-header__control") && swappedTarget?.contains(focused)) {
+    focused.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  }
   if (
     swappedTarget &&
     swappedTarget.id === "import-step-review-shell" &&
@@ -24668,6 +24258,21 @@ function _rehydrateHistoryRestoredContent() {
     _refreshSeriesIssueLinks(content);
   }
 
+  // History swaps only the results. The cached toolbar's original HTML
+  // predates changes made to its live input values and Alpine selections.
+  content.querySelectorAll("[data-sort-form]").forEach(function (target) {
+    var toolbar = _sortFormFor(target);
+    if (!toolbar) return;
+    var query = new URLSearchParams(window.location.search);
+    var search = toolbar.querySelector("[data-search-field-input]");
+    if (search) search.value = query.get(search.name) || "";
+    if (window.Alpine) {
+      toolbar.querySelectorAll("[data-dropdown-select-input]").forEach(function (input) {
+        Alpine.$data(input.closest("[data-dropdown-select]")).syncExternalValue(query.get(input.name) || "");
+      });
+    }
+  });
+
   seedSearchFieldStates(content);
 }
 
@@ -24876,6 +24481,12 @@ window.addEventListener(
   "popstate",
   function () {
     _purgeDetailHistoryRestoreEntry(window.location.pathname, window.location.search);
+    // Older tabs cached the whole body. Let HTMX fetch the page instead of
+    // inserting a second shell inside the content and footer boundary.
+    var target = normalizeHistoryUrl(window.location.href);
+    purgeHtmxHistoryEntries(function (url, entry) {
+      return url === target && typeof entry.content === "string" && entry.content.includes('id="main-area"');
+    });
   },
   true,
 );
@@ -24893,6 +24504,14 @@ window.addEventListener("popstate", function (event) {
     syncSecurityWorkspaceNav(document);
     syncSystemWorkspaceNav(document);
   }, 0);
+});
+
+// Cached history restores skip HTMX's normal swap-time focus restoration.
+document.body.addEventListener("htmx:historyItemCreated", function (event) {
+  var active = document.activeElement;
+  if (active && active.matches(".sort-header__control[id]")) {
+    event.detail.item.sortControlId = active.id;
+  }
 });
 
 document.body.addEventListener("htmx:historyRestore", function (event) {
@@ -24914,6 +24533,13 @@ document.body.addEventListener("htmx:historyRestore", function (event) {
     return;
   }
   _rehydrateHistoryRestoredContent();
+  var item = event.detail && event.detail.item;
+  if (item && item.sortControlId && document.activeElement === document.body) {
+    var control = document.getElementById(item.sortControlId);
+    if (control && control.matches(".sort-header__control")) {
+      control.focus();
+    }
+  }
 });
 
 document.body.addEventListener("htmx:beforeHistorySave", function (event) {

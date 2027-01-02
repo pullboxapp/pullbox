@@ -184,6 +184,9 @@ async def search_indexers(
             }
             if attempt.error is not None:
                 timing["error"] = attempt.error
+            if attempt.status in ("failed", "timeout"):
+                # Configured names can collide. Scope a retry to the exact provider call.
+                timing["config_id"] = config_id
             timing_collector.append(timing)
         if filtered:
             active_logger.debug(

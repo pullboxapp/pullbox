@@ -1,3 +1,4 @@
+{% from "components/issue_search_link.html" import issue_search_link with context %}
 {% from "components/mission_control_table.html" import mission_control_table %}
 
 {% set _queue_qs_parts = ["tab=" ~ tab] %}
@@ -117,6 +118,7 @@
                     <button
                       type="button"
                       data-testid="intervention-item-details-toggle-{{ pm.id }}"
+                      {% if pm.issue_id and not meta.replacement_recovery %}data-issue-search-origin="{{ pm.issue_id }}"{% endif %}
                       @click="expanded = !expanded"
                       class="downloads-action-btn"
                       data-tip="Details"
@@ -151,7 +153,7 @@
                     {% endif %}
                     {% endfor %}
                     {% elif meta.replacement_recovery %}
-                    <a class="btn-primary btn-sm" href="/issues/{{ pm.issue_id }}?replacement=search" hx-boost="false">Find complete copy</a>
+                    <a class="btn-primary btn-sm" {{ issue_search_link(pm.issue_id, "intervention") }}>Find complete copy</a>
                     <a class="btn-ghost btn-sm" href="/issues/{{ pm.issue_id }}?replacement=import" hx-boost="false">Import replacement</a>
                     {% elif meta.metadata_recovery %}
                     <button type="button" class="downloads-action-btn is-warn" data-testid="intervention-review-metadata-{{ pm.id }}"

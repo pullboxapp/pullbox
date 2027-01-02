@@ -4,6 +4,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.e2e.accessibility import assert_no_axe_violations
+from tests.e2e.issue_search_batch import batch_html, release
 
 pytestmark = pytest.mark.e2e
 
@@ -165,9 +166,7 @@ def test_replacement_download_requires_confirmation_before_grab(authed_page, see
         "**/htmx/issues/1/search-results*",
         lambda route: route.fulfill(
             content_type="text/html",
-            body="""<div x-data="issueSearchResultActions({issueId: 1, hasLibraryFile: true})">
-            <button class="btn btn-primary" @click="grabRelease($el)" :disabled="grabbing"
-                    data-direct-attempt="42">Download complete copy</button></div>""",
+            body=batch_html(release(owned=True, direct_attempt_id=42)),
         ),
     )
     grabs = []
@@ -175,12 +174,13 @@ def test_replacement_download_requires_confirmation_before_grab(authed_page, see
         "**/api/v1/issues/1/direct-grab",
         lambda route: (
             grabs.append(route.request.post_data_json),
-            route.fulfill(json={"queued": True}),
+            route.fulfill(status=201, json={"status": "queued"}),
         ),
     )
     page.goto(f"{seeded_server}/issues/1?replacement=search")
-    search = page.get_by_test_id("issue-search-modal")
-    trigger = search.get_by_role("button", name="Download complete copy", exact=True)
+    search = page.get_by_test_id("issue-search-page")
+    expect(page).to_have_url(f"{seeded_server}/issues/1/search")
+    trigger = search.get_by_role("button", name="Review", exact=True)
     trigger.click()
     confirm = page.get_by_role("dialog", name="Download replacement?", exact=True)
     expect(
@@ -192,15 +192,22 @@ def test_replacement_download_requires_confirmation_before_grab(authed_page, see
     expect(trigger).to_be_enabled()
     assert grabs == []
     trigger.click()
-    confirm.get_by_role("button", name="Download replacement", exact=True).click()
-    expect(trigger).to_be_enabled()
+    confirm.get_by_role("button", name="Replace copy", exact=True).click()
+    expect(search.get_by_role("button", name="Queued", exact=True)).to_be_disabled()
     assert grabs == [{"direct_attempt_id": 42}]
 
 
 @pytest.mark.parametrize("theme,width", [("light", 1280), ("dark", 390), ("tron", 1280)])
-@pytest.mark.parametrize("action", ["search", "import"])
+@pytest.mark.parametrize(
+    "action,origin",
+    [
+        ("search", "/intervention?tab=recovery"),
+        ("search", "/post-processing?tab=history&search=Batman"),
+        ("import", "/intervention?tab=recovery"),
+    ],
+)
 def test_partial_recovery_links_open_existing_replacement_workflows(
-    authed_page, seeded_server, theme, width, action
+    authed_page, seeded_server, theme, width, action, origin
 ):
     page = authed_page
     page.set_viewport_size({"width": width, "height": 650})
@@ -223,12 +230,13 @@ def test_partial_recovery_links_open_existing_replacement_workflows(
     page.route(
         "**/htmx/issues/1/search-results*",
         lambda route: route.fulfill(
-            body="<p>Complete copy candidates</p>", content_type="text/html"
+            body=batch_html(release(title="Complete copy candidates", owned=True)),
+            content_type="text/html",
         ),
     )
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto(f"{seeded_server}/intervention?tab=recovery")
+    page.goto(seeded_server + origin)
     page.evaluate("theme => applyTheme(theme)", theme)
     page.evaluate(
         "window.dispatchEvent(new CustomEvent('review-direct-metadata', {detail: {pendingId: 100}}))"
@@ -239,7 +247,7 @@ def test_partial_recovery_links_open_existing_replacement_workflows(
     expect(dialog.get_by_role("button", name="Preview again", exact=True)).not_to_be_visible()
     assert_no_axe_violations(
         page,
-        name=f"partial-recovery-{theme}-{action}",
+        name=f"partial-recovery-{theme}-{action}-{origin[1:].split('?')[0]}",
         include=['[aria-labelledby="file-metadata-title"]'],
     )
     dialog.get_by_role(
@@ -248,8 +256,15 @@ def test_partial_recovery_links_open_existing_replacement_workflows(
         exact=True,
     ).click()
     if action == "search":
-        expect(page.get_by_test_id("issue-search-modal")).to_be_visible()
+        expect(page.get_by_test_id("issue-search-page")).to_be_visible()
+        expect(page.get_by_test_id("issue-search-back")).to_have_attribute(
+            "href", origin + "#issue-search-origin-1"
+        )
         expect(page.get_by_text("Complete copy candidates", exact=True)).to_be_visible()
+        if origin.startswith("/post-processing"):
+            page.get_by_test_id("issue-search-back").click()
+            expect(page.get_by_test_id("post-processing-page")).to_be_visible()
+            expect(page.locator('.downloads-issue-link[href="/issues/1"]').first).to_be_focused()
     else:
         expect(page.get_by_test_id("file-browser-title")).to_have_text("Select Comic File")
         expect(page.get_by_test_id("file-browser-title")).to_be_visible()

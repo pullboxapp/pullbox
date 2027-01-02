@@ -13,9 +13,7 @@
   x-data="issueDetailPage({
     issueId: {{ issue.id }},
     issueLabel: {{ ('#' ~ issue.issue_number|issue_num(issue.issue_number_text|default(none)))|tojson|forceescape }},
-    issueNum: {{ issue.issue_number|issue_num(issue.issue_number_text|default(none))|tojson|forceescape }},
     seriesTitle: {{ issue.series.title|tojson|forceescape }},
-    seriesYear: {{ (issue.series.year_start or '')|string|tojson|forceescape }},
     hasLibraryFile: {{ (issue.library_file is not none)|tojson }},
     copyRoots: {{ copy_roots|default([])|tojson|forceescape }},
     pairedImportMetadata: {{ paired_import_metadata_enabled|default(false)|tojson }},
@@ -86,7 +84,6 @@
   {% endif %}
   {% include "components/file_browser.html" %}
   {% include "partials/issue_import_progress_modal.html" %}
-  {% include "partials/issue_search_modal.html" %}
   {% include "components/cover_modal.html" %}
   {{ character_dialog() }}
   {{ profile_dialog("creator", "Creator profile") }}

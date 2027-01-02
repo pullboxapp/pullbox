@@ -978,6 +978,7 @@ def test_ui_router_manifest_remains_stable_during_decomposition() -> None:
         ("/htmx/series/locg-issues", ("GET",), "preview_locg_issues", "preview_locg_issues"),
         ("/htmx/series/locg-add", ("POST",), "confirm_locg_add", "confirm_locg_add"),
         ("/issues/{issue_id}", ("GET",), "issue_detail", "issue_detail"),
+        ("/issues/{issue_id}/search", ("GET",), "issue_search", "issue_search"),
         (
             "/htmx/issues/{issue_id}/metadata",
             ("GET",),

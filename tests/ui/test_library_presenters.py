@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from pullbox.ui.library_presenters import LIBRARY_COLUMNS, LIBRARY_DEFAULT_SORT
+from pullbox.ui.table_sorting import normalize_sort
+
 
 def test_library_format_mix_sort_and_href_helpers() -> None:
     from pullbox.ui.library_presenters import (
@@ -14,7 +17,6 @@ def test_library_format_mix_sort_and_href_helpers() -> None:
         library_is_convertible_file_format,
         library_mix_label,
         library_stat_tone,
-        normalize_library_browser_sort,
     )
 
     assert library_format_pill_tone("cbz") == "info"
@@ -31,8 +33,14 @@ def test_library_format_mix_sort_and_href_helpers() -> None:
     assert library_mix_label(1, 1) == "1 folder · 1 file"
     assert library_mix_label(2, 3) == "2 folders · 3 files"
     assert library_mix_label(0, 0) == "No entries yet"
-    assert normalize_library_browser_sort("-size") == "-size"
-    assert normalize_library_browser_sort("nonsense") == "name"
+    for raw, expected in (
+        (None, "name"),
+        ("size", "size"),
+        ("-size", "-size"),
+        ("--size", "-size"),
+        ("nonsense", "name"),
+    ):
+        assert normalize_sort(LIBRARY_COLUMNS, raw, default=LIBRARY_DEFAULT_SORT) == expected
     assert library_href() == "/library"
     assert library_href("/comics/A B", "-modified") == (
         "/library?path=%2Fcomics%2FA+B&sort=-modified"
@@ -89,7 +97,6 @@ def test_library_browser_sort_value_uses_typed_fields() -> None:
     from pullbox.ui.library_presenters import (
         LibraryBrowserRowView,
         LibraryBrowserSortableRow,
-        library_browser_sort_value,
     )
 
     modified = datetime(2026, 6, 7, 12, 0, tzinfo=UTC)
@@ -118,8 +125,10 @@ def test_library_browser_sort_value_uses_typed_fields() -> None:
         ),
     )
 
-    assert library_browser_sort_value(row, "items") == 42
-    assert library_browser_sort_value(row, "size") == 1234
-    assert library_browser_sort_value(row, "type") == "folder"
-    assert library_browser_sort_value(row, "modified") == modified
-    assert library_browser_sort_value(row, "name") == "batman"
+    assert {col.key: col.binding(row) for col in LIBRARY_COLUMNS if col.binding} == {
+        "name": "batman",
+        "items": 42,
+        "size": 1234,
+        "type": "folder",
+        "modified": modified,
+    }

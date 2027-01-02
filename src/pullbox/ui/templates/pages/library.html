@@ -1,31 +1,10 @@
 {% extends "base.html" %}
+{% from "components/sort_header.html" import sort_header %}
 {% from "components/settings_shell.html" import field_note, inline_alert, settings_row %}
 
 {% block title %}Library — {{ instance_name() }}{% endblock %}
 {% block page_title %}Library{% endblock %}
 {% block content_container_classes %}px-4 sm:px-6 pt-4 sm:pt-5{% endblock %}
-
-{%- macro sort_header(field, label, extra_classes="") -%}
-  {%- set current_field = library_view.browser_sort.lstrip("-") -%}
-  {%- set current_desc = library_view.browser_sort.startswith("-") -%}
-  {%- if current_field == field -%}
-    {%- set next_sort = field if current_desc else ("-" ~ field) -%}
-  {%- else -%}
-    {%- set next_sort = "-" ~ field -%}
-  {%- endif -%}
-  <th class="{{ extra_classes }}">
-    <a
-      href="{{ library_href(library_view.current_path, next_sort) }}"
-      data-testid="library-browser-sort-{{ field }}"
-      class="downloads-sort-btn{% if current_field == field %} is-active{% endif %}"
-    >
-      <span>{{ label }}</span>
-      <svg class="downloads-sort-chevron{% if current_field == field and not current_desc %} is-desc{% endif %}" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/>
-      </svg>
-    </a>
-  </th>
-{%- endmacro -%}
 
 {%- macro render_tree_nodes(nodes, level=0) -%}
   {% for node in nodes %}
@@ -222,14 +201,14 @@
 
         {% if library_view.root_available and library_view.browser_rows %}
           <div class="library-browser__table-wrap" @scroll.passive="closeContextMenu()">
-            <table class="downloads-table library-browser-table" data-testid="library-browser-table">
+            <table class="downloads-table library-browser-table" aria-label="Library files and folders" data-testid="library-browser-table">
               <thead>
                 <tr>
-                  {{ sort_header("name", "Name") }}
-                  {{ sort_header("items", "Items", "is-right") }}
-                  {{ sort_header("size", "Size", "is-right") }}
-                  {{ sort_header("type", "Type") }}
-                  {{ sort_header("modified", "Modified", "is-right") }}
+                  {% for column in library_columns %}
+                    {{ sort_header(column, library_view.browser_sort, library_sort_href,
+                                   test_id="library-browser-sort-" ~ column.key,
+                                   control_id="library-sort-" ~ column.key) }}
+                  {% endfor %}
                 </tr>
               </thead>
               <tbody>

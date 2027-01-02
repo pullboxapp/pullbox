@@ -33,6 +33,8 @@ class RecordingTemplates:
         _request: object,
         template_name: str,
         context: dict[str, object],
+        *,
+        headers: dict[str, str] | None = None,
     ) -> SimpleNamespace:
         self.calls.append((template_name, context))
         return SimpleNamespace(template_name=template_name, context=context, status_code=200)
@@ -343,9 +345,16 @@ async def test_issue_search_results_render_no_runtime_and_runtime_branches(
         indexer_name="Example",
         size_bytes=123,
         confidence="medium",
-        model_dump=lambda: {"title": "Batman 001"},
+        model_dump=lambda: {
+            "title": "Batman 001",
+            "method": "Direct",
+            "source_kind": "direct",
+            "indexer_name": "Example",
+        },
     )
-    rejected = SimpleNamespace(model_dump=lambda: {"title": "Wrong Batman"})
+    rejected = SimpleNamespace(
+        model_dump=lambda: {"title": "Wrong Batman", "method": "Usenet", "indexer_name": "Second"}
+    )
     runtime_bundle = SimpleNamespace(
         issue=issue_ctx,
         target=target,
@@ -383,7 +392,7 @@ async def test_issue_search_results_render_no_runtime_and_runtime_branches(
         db_session,
     )
     assert no_runtime.template_name == "partials/issue_search_results.html"
-    assert no_runtime.context["matched"] == []
+    assert no_runtime.context["rows"] == []
     assert no_runtime.context["search_time_ms"] == 7
 
     runtime = await series_detail_routes.htmx_issue_search_results(
@@ -392,8 +401,10 @@ async def test_issue_search_results_render_no_runtime_and_runtime_branches(
         _user(),
         db_session,
     )
-    assert runtime.context["matched"] == [{"title": "Batman 001"}]
-    assert runtime.context["rejected"] == [{"title": "Wrong Batman"}]
+    assert [(r.title, r.rejected) for r in runtime.context["rows"]] == [
+        ("Batman 001", False),
+        ("Wrong Batman", True),
+    ]
     assert runtime.context["search_log_id"] > 0
     saved = await db_session.get_one(SearchLog, runtime.context["search_log_id"])
     assert saved.best_confidence == "medium"

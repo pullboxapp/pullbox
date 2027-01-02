@@ -98,7 +98,7 @@
             </td>
             <td>
               {% if dl.issue and dl.issue.series %}
-                <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
+                <a href="/issues/{{ dl.issue.id }}" hx-boost="false" class="downloads-issue-link" data-issue-search-origin="{{ dl.issue.id }}">{{ dl.issue.series.title }} #{{ dl.issue.issue_number|issue_num(dl.issue.issue_number_text|default(none)) }}</a>
                 {% if history_captions and history_captions.get(dl.issue_id) %}
                   <div class="downloads-release-meta">{{ history_captions[dl.issue_id] }}</div>
                 {% endif %}

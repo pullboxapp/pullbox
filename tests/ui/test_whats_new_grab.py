@@ -1,9 +1,11 @@
-"""The existing search modal is cache-bound when opened from What's New."""
+"""The dedicated search page stays cache-bound when opened from What's New."""
 # ruff: noqa: F811 - owning fixtures are intentionally imported.
 
 import re
+from html import unescape
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -83,13 +85,19 @@ async def test_confirmed_missing_release_opens_shared_picker_only_with_series_de
         assert result.status_code == 409
         search.assert_not_awaited()
         return
-    assert 'data-testid="whats-new-grab"' in response.text, "missing release has no inline Grab"
-    assert 'data-testid="issue-search-modal"' in response.text
-    button = re.search(
-        r'<button\b[^>]*data-testid="whats-new-grab".*?</button>', response.text, re.S
+    assert 'data-testid="issue-search-modal"' not in response.text
+    link = re.search(r'<a\b[^>]*data-testid="whats-new-grab"[^>]*>Manual search</a>', response.text)
+    assert link and 'hx-boost="false"' in link[0]
+    href = re.search(r'href="([^"]+)"', link[0])
+    assert href
+    destination = urlsplit(unescape(href[1]))
+    assert destination.path == f"/issues/{selected_release.issue_id}/search"
+    params = parse_qs(destination.query)
+    assert params["origin"] == ["whats-new"]
+    assert (
+        type(selected_release).model_validate_json(params["release_selection"][0])
+        == selected_release
     )
-    assert button and "open-search" in button[0]
-    assert selected_release.fingerprint in button[0]
 
 
 async def test_stale_search_never_contacts_sources(

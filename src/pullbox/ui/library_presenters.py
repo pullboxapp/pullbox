@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 from pullbox.core.library_root_resolution import resolve_path_inside_roots
+from pullbox.ui.table_sorting import RowBinding, SortColumn
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -104,10 +105,10 @@ class LibraryBrowserSortableRow:
 
     group: int
     name: str
-    items: int
+    items: int | None
     size: int
     type: str
-    modified: datetime
+    modified: datetime | None
     row: LibraryBrowserRowView
 
 
@@ -146,7 +147,25 @@ class LibraryWorkspaceView:
     footer_free_label: str
 
 
-LIBRARY_BROWSER_SORT_OPTIONS = {"name", "items", "size", "type", "modified"}
+LIBRARY_DEFAULT_SORT = "name"
+LIBRARY_COLUMNS: tuple[SortColumn[RowBinding[LibraryBrowserSortableRow]], ...] = (
+    SortColumn("name", "Name", first="asc", binding=lambda row: row.name),
+    SortColumn(
+        "items", "Items", kind="count", align="right", first="desc", binding=lambda row: row.items
+    ),
+    SortColumn(
+        "size", "Size", kind="bytes", align="right", first="desc", binding=lambda row: row.size
+    ),
+    SortColumn("type", "Type", first="asc", binding=lambda row: row.type),
+    SortColumn(
+        "modified",
+        "Modified",
+        kind="datetime",
+        align="right",
+        first="desc",
+        binding=lambda row: row.modified,
+    ),
+)
 
 
 def library_format_pill_tone(format_key: str) -> str:
@@ -203,32 +222,6 @@ def library_mix_label(directory_count: int, file_count: int) -> str:
     if file_count > 0:
         parts.append(f"{file_count} file{'s' if file_count != 1 else ''}")
     return " · ".join(parts) if parts else "No entries yet"
-
-
-def normalize_library_browser_sort(sort: str | None) -> str:
-    """Return a safe library browser sort key."""
-    if not sort:
-        return "name"
-    field = sort.lstrip("-")
-    if field not in LIBRARY_BROWSER_SORT_OPTIONS:
-        return "name"
-    return f"-{field}" if sort.startswith("-") else field
-
-
-def library_browser_sort_value(
-    row: LibraryBrowserSortableRow,
-    sort_field: str,
-) -> str | int | datetime:
-    """Return the active typed sort value for a library browser row."""
-    if sort_field == "items":
-        return row.items
-    if sort_field == "size":
-        return row.size
-    if sort_field == "type":
-        return row.type
-    if sort_field == "modified":
-        return row.modified
-    return row.name
 
 
 def library_href(path: Path | str | None = None, sort: str | None = None) -> str:
