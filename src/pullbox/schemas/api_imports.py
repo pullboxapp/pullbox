@@ -10,6 +10,7 @@ from pullbox.models.import_job import (
     ImportControlRequest,
     ImportedFileStatus,
     ImportFileHandlingMode,
+    ImportJobActionStatus,
     ImportJobStatus,
     ImportSeriesStatus,
     ImportSourceType,
@@ -31,6 +32,11 @@ class ImportPage(Page):
 
 class HistoryPage(ImportPage):
     archived: bool = False
+
+
+class EventPage(Page):
+    after_id: int = Field(default=0, ge=0, le=2**31 - 1)
+    min_level: Literal["debug", "info", "warning", "error"] | None = None
 
 
 class ChildPage(Page):
@@ -74,6 +80,39 @@ class ImportControlPreview(BaseModel):
     confirmation: str
 
 
+class ImportActivity(BaseModel):
+    state: Literal["active", "failed", "idle"]
+    job: ImportRecord | None
+    queued_count: int = 0
+
+
+class JobActivity(BaseModel):
+    job: ImportRecord
+    phase: str | None
+    series_id: int | None
+    file_id: int | None
+    file_progress: int | None
+    elapsed_seconds: int | None
+    estimated_seconds_remaining: int | None
+    scan_started_at: datetime | None
+    scan_completed_at: datetime | None
+    match_started_at: datetime | None
+    match_completed_at: datetime | None
+    import_started_at: datetime | None
+    import_completed_at: datetime | None
+    event_counts: CountMap
+
+
+class ImportEvent(BaseModel):
+    id: int
+    job_id: int
+    logged_at: datetime
+    level: str
+    event: str
+    series_id: int | None
+    file_id: int | None
+
+
 class SeriesRecord(BaseModel):
     id: int
     job_id: int
@@ -109,6 +148,21 @@ class FileRecord(BaseModel):
     metadata_write_failed: bool
     misplaced_source: bool
     actions: list[ReviewAction]
+
+
+class RegistrationOutcome(BaseModel):
+    status: ImportJobActionStatus
+    storage_mode: str | None
+    transfer_method: str | None
+    converted: bool | None
+    embedded_comicinfo_updated: bool | None
+
+
+class FileOutcome(BaseModel):
+    file: FileRecord
+    registration: RegistrationOutcome | None
+    metadata_write: str | None
+    follow_up_reasons: list[str]
 
 
 class ArcRecord(BaseModel):

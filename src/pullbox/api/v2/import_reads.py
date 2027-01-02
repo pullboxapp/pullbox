@@ -3,12 +3,13 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import load_only
 
 from pullbox.api.deps import DbSession
 from pullbox.api.v2.catalog import RecordId, read, select_page
 from pullbox.models.import_job import ImportedFile as File
-from pullbox.models.import_job import ImportedFileStatus, ImportSeriesStatus
+from pullbox.models.import_job import ImportedFileStatus, ImportJobLog, ImportSeriesStatus
 from pullbox.models.import_job import ImportedSeries as Group
 from pullbox.models.import_job import ImportJob as Job
 from pullbox.models.series import Series
@@ -17,15 +18,21 @@ from pullbox.models.story_arc_import import ImportedStoryArc as Arc
 from pullbox.schemas.api_imports import (
     ArcRecord,
     ChildPage,
+    EventPage,
+    FileOutcome,
     FilePage,
     FileRecord,
     HistoryPage,
+    ImportActivity,
+    ImportEvent,
     ImportPage,
     ImportRecord,
+    JobActivity,
     SeriesPage,
     SeriesRecord,
 )
 from pullbox.schemas.pagination import PaginatedResponse
+from pullbox.services import api_import_activity as activity
 from pullbox.services import api_import_controls as controls
 from pullbox.services import api_imports as workspace
 from pullbox.services.auth_service import ApiPrincipal
@@ -91,6 +98,50 @@ async def import_history(
     session: DbSession, page: Annotated[HistoryPage, Query()], key: Reader
 ) -> PaginatedResponse[ImportRecord]:
     return await _jobs(session, page, key)
+
+
+@router.get("/activity", openapi_extra=read.schema)
+async def import_activity(session: DbSession, key: Reader) -> ImportActivity:
+    return await activity.active(session, key)
+
+
+@router.get("/{job_id}/activity", openapi_extra=read.schema)
+async def import_checkpoint(session: DbSession, job_id: RecordId, key: Reader) -> JobActivity:
+    job = await workspace.require_job(session, job_id)
+    return await activity.checkpoint(session, job, key)
+
+
+@router.get("/{job_id}/events", openapi_extra=read.schema)
+async def import_events(
+    session: DbSession, job_id: RecordId, page: Annotated[EventPage, Query()], key: Reader
+) -> PaginatedResponse[ImportEvent]:
+    await workspace.require_job(session, job_id)
+    query = (
+        select(ImportJobLog)
+        .options(
+            load_only(
+                ImportJobLog.id,
+                ImportJobLog.logged_at,
+                ImportJobLog.level,
+                ImportJobLog.event,
+                ImportJobLog.data,
+            )
+        )
+        .where(ImportJobLog.import_job_id == job_id, ImportJobLog.id > page.after_id)
+    )
+    if page.min_level:
+        levels = activity.LEVELS[activity.LEVELS.index(page.min_level) :]
+        query = query.where(func.lower(ImportJobLog.level).in_(levels))
+    rows, total = await select_page(session, query.order_by(ImportJobLog.id), page)
+    return page.result(await activity.events(session, job_id, rows), total)
+
+
+@router.get("/{job_id}/files/{file_id}", openapi_extra=read.schema)
+async def import_file_outcome(
+    session: DbSession, job_id: RecordId, file_id: RecordId, key: Reader
+) -> FileOutcome:
+    job = await workspace.require_job(session, job_id)
+    return await activity.outcome(session, job, file_id)
 
 
 @router.get("/{job_id}", openapi_extra=read.schema)

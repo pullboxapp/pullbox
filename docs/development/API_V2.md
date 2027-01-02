@@ -799,6 +799,40 @@ Review never starts a scan or import, changes a match to another issue, writes
 comic files, retries metadata, approves a safety exception, deletes history
 or runs rollback.
 
+## Import activity and file outcomes
+
+These GETs require only `read`. They report committed database state, not a
+live worker stream. They do not inspect archives, contact providers, start
+work, or change history.
+
+| GET | Result |
+| --- | --- |
+| `/imports/activity` | The oldest active job and the number behind it. If none is active, the latest unarchived failure or an empty result. |
+| `/imports/{job_id}/activity` | Job summary, last saved phase, staged series and file IDs, file progress, saved timing estimates, scan/match/import timestamps and event counts by level. |
+| `/imports/{job_id}/events` | Paged event IDs, timestamps, levels, event codes and verified staged references, oldest ID first. |
+| `/imports/{job_id}/files/{file_id}` | The staged file record, its registration history, deferred metadata write status and current follow-up reasons. |
+
+Use `state` (`active`, `failed` or `idle`) to distinguish running or paused
+work from a historical failure. Jobs waiting for selection in Review are in
+Collection, not the worker queue. Direct job reads include archived jobs.
+
+For events, use `limit` and `offset`, or continue after the last returned ID
+with `?after_id=42` and offset zero. The total reflects the filtered page
+set. Optional `min_level` takes `debug`, `info`, `warning` or `error` and
+includes higher severities. Unrecognized levels appear as `other` only
+without a severity filter. Unrecognized event names also become `other`.
+References use staged IDs in this job. Missing or ambiguous links are
+null. Event messages, raw payloads, paths and private errors are omitted.
+
+A file can have `file.status: imported` and still need XML review.
+`metadata_write` reports the deferred writer's saved status (`pending`,
+`complete`, `failed`, `superseded`, or `unknown` for unrecognized evidence).
+Null means there is no deferred write record. Use `follow_up_reasons` for
+current work, not old failure events. A single recorded registration can
+report its rollback status, storage and transfer modes, conversion and
+embedded ComicInfo update flags. Missing or ambiguous registration evidence
+returns null. Registration history is not proof of current ownership.
+
 ## Executing a reviewed import
 
 Only use these POSTs for an existing collection job in `review`. Both require
