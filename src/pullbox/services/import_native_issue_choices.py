@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import String, cast, func, or_, select, update
 
 from pullbox.core.exceptions import ValidationError
 from pullbox.core.metadata_identity import IdentityNamespace
@@ -38,6 +38,7 @@ from pullbox.services.import_review_file_assignment import (
 from pullbox.services.import_review_scope import review_scope, verify_review_scope
 
 if TYPE_CHECKING:
+    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.models.series import Series
@@ -103,27 +104,33 @@ async def native_review_context(
     return job, parent, file, series, namespace
 
 
-async def native_issue_choice(
-    session: AsyncSession,
-    job: ImportJob,
-    parent: ImportedSeries,
-    file: ImportedFile,
-    series: Series,
-    issue: Issue,
-    actor_id: int,
-    *,
-    edition: EditionChoice | None = None,
-) -> NativeIssueChoice:
-    index = FileMatchTargetIndex(existing_series=series, issue_entries=[(issue, False)])
-    if issue.comicvine_id is not None:
-        index.cv_id_map[issue.comicvine_id] = (
-            issue.id,
-            issue.comicvine_id,
-            False,
-            issue,
-            issue.title,
+async def native_issue_indexes(
+    session: AsyncSession, series: Series, file: ImportedFile, issues: list[Issue]
+) -> dict[int, FileMatchTargetIndex]:
+    """Load links in bulk but evaluate each candidate with only its own identity evidence."""
+    page = FileMatchTargetIndex(existing_series=series, issue_entries=[(i, False) for i in issues])
+    for issue in issues:
+        cv = issue.comicvine_id
+        if cv is not None:
+            page.cv_id_map[cv] = (issue.id, cv, False, issue, issue.title)
+    await load_metron_issue_targets(session, page, [file])
+    indexes = {
+        i.id: FileMatchTargetIndex(
+            existing_series=series,
+            issue_entries=[(i, False)],
+            series_provider_ids=page.series_provider_ids,
         )
-    await load_metron_issue_targets(session, index, [file])
+        for i in issues
+    }
+    for key, entry in page.provider_id_map.items():
+        if entry[0] is not None:
+            indexes[entry[0]].provider_id_map[key] = entry
+    return indexes
+
+
+def native_issue_match(
+    parent: ImportedSeries, file: ImportedFile, issue: Issue, index: FileMatchTargetIndex
+) -> tuple[bool, dict[str, Any] | None]:
     candidate, _ = metron_file_candidate(file, index)
     selection = None
     manual = parent.diagnostics.get("manual_library_series")
@@ -135,12 +142,28 @@ async def native_issue_choice(
     explicit_choice = bool(manual) or (candidate is None and has_compiled_series_choice(file))
     if explicit_choice:
         selection = reviewed_issue_proof(file, issue, index)
+    eligible = selection is not None if explicit_choice else candidate is not None
+    return eligible, selection
+
+
+async def native_issue_choice(
+    session: AsyncSession,
+    job: ImportJob,
+    parent: ImportedSeries,
+    file: ImportedFile,
+    series: Series,
+    issue: Issue,
+    actor_id: int,
+    *,
+    edition: EditionChoice | None = None,
+) -> NativeIssueChoice:
+    index = (await native_issue_indexes(session, series, file, [issue]))[issue.id]
+    eligible, selection = native_issue_match(parent, file, issue, index)
     if edition_reason(file) and edition is None:
         edition = (await library_editions(session, [issue]))[issue.id]
     return NativeIssueChoice(
         issue,
-        (selection is not None if explicit_choice else candidate is not None)
-        and issue.series_id == series.id,
+        eligible and issue.series_id == series.id,
         {
             "actor": actor_id,
             "action": "assign-native",
@@ -152,9 +175,43 @@ async def native_issue_choice(
             "number": issue.effective_issue_number_text,
             "title": issue.title,
             **({"edition": edition.evidence} if edition_reason(file) and edition else {}),
-            "manual_series": manual,
+            "manual_series": parent.diagnostics.get("manual_library_series"),
             "selection": selection,
         },
+    )
+
+
+def native_issue_query(
+    series_id: int,
+    namespace: IdentityNamespace,
+    query: str,
+    *,
+    include_other_native: bool = False,
+) -> Select[Issue]:
+    verified = select(IssueExternalIdentity.issue_id).where(
+        IssueExternalIdentity.identity_namespace.in_(
+            [IdentityNamespace.METRON, IdentityNamespace.GCD]
+        )
+        if include_other_native
+        else IssueExternalIdentity.identity_namespace == namespace,
+        IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+    )
+    filters = [Issue.series_id == series_id, Issue.id.in_(verified)]
+    if query.strip():
+        text = query.strip().lower()
+        number = func.coalesce(
+            func.nullif(Issue.issue_number_text, ""), cast(Issue.issue_number, String)
+        )
+        filters.append(
+            or_(
+                func.lower(number).contains(text, autoescape=True),
+                func.lower(Issue.title).contains(text, autoescape=True),
+            )
+        )
+    return (
+        select(Issue)
+        .where(*filters)
+        .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
     )
 
 
@@ -167,37 +224,15 @@ async def native_issue_page(
     *,
     include_other_native: bool = False,
 ) -> tuple[list[Issue], int, int]:
-    verified = select(IssueExternalIdentity.issue_id).where(
-        IssueExternalIdentity.identity_namespace.in_(
-            [IdentityNamespace.METRON, IdentityNamespace.GCD]
-        )
-        if include_other_native
-        else IssueExternalIdentity.identity_namespace == namespace,
-        IssueExternalIdentity.verification_state == IdentityVerificationState.VERIFIED,
+    stmt = native_issue_query(
+        series_id, namespace, query, include_other_native=include_other_native
     )
-    filters = [Issue.series_id == series_id, Issue.id.in_(verified)]
-    if query.strip():
-        text = query.strip().lower()
-        filters.append(
-            or_(
-                func.lower(Issue.issue_number_text).contains(text, autoescape=True),
-                func.lower(Issue.title).contains(text, autoescape=True),
-            )
-        )
-    total = int(await session.scalar(select(func.count(Issue.id)).where(*filters)) or 0)
+    total = int(
+        await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    )
     pages = max(1, (total + 24) // 25)
     page = min(page, pages)
-    issues = list(
-        (
-            await session.scalars(
-                select(Issue)
-                .where(*filters)
-                .order_by(Issue.issue_number, Issue.issue_number_text, Issue.id)
-                .offset((page - 1) * 25)
-                .limit(25)
-            )
-        ).all()
-    )
+    issues = list(await session.scalars(stmt.offset((page - 1) * 25).limit(25)))
     return issues, page, pages
 
 

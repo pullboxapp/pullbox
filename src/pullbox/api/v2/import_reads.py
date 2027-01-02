@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import load_only
 
@@ -17,6 +17,7 @@ from pullbox.models.story_arc import ImportedStoryArcStatus
 from pullbox.models.story_arc_import import ImportedStoryArc as Arc
 from pullbox.schemas.api_imports import (
     ArcRecord,
+    CandidatePage,
     ChildPage,
     EventPage,
     FileOutcome,
@@ -27,12 +28,15 @@ from pullbox.schemas.api_imports import (
     ImportEvent,
     ImportPage,
     ImportRecord,
+    IssueCandidate,
     JobActivity,
+    SeriesCandidate,
     SeriesPage,
     SeriesRecord,
 )
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import api_import_activity as activity
+from pullbox.services import api_import_candidates as candidates
 from pullbox.services import api_import_controls as controls
 from pullbox.services import api_imports as workspace
 from pullbox.services.auth_service import ApiPrincipal
@@ -45,7 +49,9 @@ from pullbox.services.import_history_scope import (
     history_filters,
     misplaced_file_filter,
 )
+from pullbox.services.import_library_selection import library_series_query
 from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
+from pullbox.services.import_native_issue_choices import native_issue_query
 from pullbox.services.import_workflow_state import ACTIVE_IMPORT_JOB_STATUSES
 
 router = APIRouter(prefix="/imports")
@@ -179,6 +185,37 @@ async def import_series(
         )
     groups, total = await select_page(session, query.order_by(Group.id), page)
     return page.result(await workspace.series_records(session, job, groups), total)
+
+
+@router.get("/{job_id}/series/{series_id}/candidates", openapi_extra=read.schema)
+async def import_series_candidates(
+    session: DbSession,
+    job_id: RecordId,
+    series_id: RecordId,
+    page: Annotated[CandidatePage, Query()],
+    key: Reader,
+    response: Response,
+) -> PaginatedResponse[SeriesCandidate]:
+    response.headers["Cache-Control"] = "no-store"
+    group = await candidates.series_context(session, job_id, series_id)
+    rows, total = await select_page(session, library_series_query(page.q or ""), page)
+    return page.result(await candidates.series_candidates(session, group, rows), total)
+
+
+@router.get("/{job_id}/files/{file_id}/candidates", openapi_extra=read.schema)
+async def import_issue_candidates(
+    session: DbSession,
+    job_id: RecordId,
+    file_id: RecordId,
+    page: Annotated[CandidatePage, Query()],
+    key: Reader,
+    response: Response,
+) -> PaginatedResponse[IssueCandidate]:
+    response.headers["Cache-Control"] = "no-store"
+    group, file, series, namespace = await candidates.file_context(session, job_id, file_id)
+    query = native_issue_query(series.id, namespace, page.q or "", include_other_native=True)
+    rows, total = await select_page(session, query, page)
+    return page.result(await candidates.issue_candidates(session, group, file, series, rows), total)
 
 
 @router.get("/{job_id}/files", openapi_extra=read.schema)

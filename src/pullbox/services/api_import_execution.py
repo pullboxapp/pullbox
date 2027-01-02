@@ -22,13 +22,14 @@ from pullbox.models.import_job import ImportedSeries as Group
 from pullbox.models.import_job import ImportFileHandlingMode, ImportJob, ImportJobStatus
 from pullbox.models.import_job import ImportSeriesStatus as Status
 from pullbox.models.issue import Issue, IssueStatus
-from pullbox.models.library import LibraryFile, LibraryRoot
+from pullbox.models.library import LibraryRoot
 from pullbox.models.series import Series
 from pullbox.models.story_arc import ImportedStoryArcStatus
 from pullbox.models.story_arc_import import ImportedStoryArc as Arc
 from pullbox.schemas.api_imports import ConfirmExecution, ImportExecution
 from pullbox.schemas.import_job import ConfirmImportRequest
 from pullbox.services import api_imports as workspace
+from pullbox.services.api_import_matches import has_library_copy
 from pullbox.services.api_import_review import conflict, review_job, revision, row_digest
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_confirm_policy import apply_confirm_import_policy
@@ -178,11 +179,6 @@ async def library_targets(
         raise conflict()
     if not targets:
         return ""
-    owned = (
-        select(LibraryFile.id)
-        .where((LibraryFile.issue_id == Issue.id) | (LibraryFile.copy_issue_id == Issue.id))
-        .exists()
-    )
     query = (
         select(
             Issue.id,
@@ -199,7 +195,7 @@ async def library_targets(
         .join(Series, Issue.series_id == Series.id)
         .where(
             Issue.id.in_(targets),
-            ~owned,
+            ~has_library_copy(),
             Issue.status.not_in([IssueStatus.OWNED, IssueStatus.DOWNLOADING]),
         )
         .order_by(Issue.id)

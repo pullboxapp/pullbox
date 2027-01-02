@@ -61,6 +61,40 @@ class FilePage(ChildPage):
     status: ImportedFileStatus | None = None
 
 
+class CandidatePage(Page):
+    q: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+type MatchBlock = Literal[
+    "series_identity_conflict",
+    "issue_identity_conflict",
+    "issue_number_conflict",
+    "source_evidence_missing",
+    "source_evidence_conflict",
+    "owned",
+    "downloading",
+    "competing_file",
+    "edition_binding_conflict",
+    "edition_volume_conflict",
+    "edition_format_conflict",
+]
+
+
+class MatchCandidate(BaseModel):
+    eligible: bool
+    blocked_reason: MatchBlock | None
+    message: str | None
+
+
+class SeriesCandidate(MatchCandidate):
+    target_series: SeriesSummary
+
+
+class IssueCandidate(MatchCandidate):
+    target_issue: IssueSummary
+    target_editions: list[str]
+
+
 class ImportRecord(BaseModel):
     id: int
     source_type: ImportSourceType

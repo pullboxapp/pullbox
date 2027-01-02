@@ -30,6 +30,7 @@ from pullbox.services.import_review_scope import verify_review_scope
 from pullbox.services.import_review_series_choice import series_choice_scope
 
 if TYPE_CHECKING:
+    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
 
@@ -117,9 +118,7 @@ async def library_selection_context(
     return job, parent, {"action": "library-series", "actor": actor_id, "scope": digest}
 
 
-async def library_series_page(
-    session: AsyncSession, query: str, page: int, *, series_id: int | None = None
-) -> tuple[list[Series], int, int]:
+def library_series_query(query: str, *, series_id: int | None = None) -> Select[Series]:
     verified = select(SeriesExternalIdentity.series_id).where(
         SeriesExternalIdentity.identity_namespace.in_(
             [IdentityNamespace.METRON, IdentityNamespace.GCD]
@@ -131,20 +130,19 @@ async def library_series_page(
         filters.append(Series.id == series_id)
     if query.strip():
         filters.append(func.lower(Series.title).contains(query.strip().lower(), autoescape=True))
-    total = int(await session.scalar(select(func.count(Series.id)).where(*filters)) or 0)
+    return select(Series).where(*filters).order_by(Series.sort_title, Series.id)
+
+
+async def library_series_page(
+    session: AsyncSession, query: str, page: int, *, series_id: int | None = None
+) -> tuple[list[Series], int, int]:
+    stmt = library_series_query(query, series_id=series_id)
+    total = int(
+        await session.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
+    )
     pages = max(1, (total + 24) // 25)
     page = min(page, pages)
-    values = list(
-        (
-            await session.scalars(
-                select(Series)
-                .where(*filters)
-                .order_by(Series.sort_title, Series.id)
-                .offset((page - 1) * 25)
-                .limit(25)
-            )
-        ).all()
-    )
+    values = list(await session.scalars(stmt.offset((page - 1) * 25).limit(25)))
     return values, page, pages
 
 

@@ -811,7 +811,9 @@ database, not source folders, providers or download clients.
 | `/imports/history` | All unarchived jobs. Pass `archived=true` for archived jobs instead. |
 | `/imports/{job_id}` | Status, handling mode, saved progress, counts by status and available history actions. |
 | `/imports/{job_id}/series` | Staged groups, matched series, file counts and catalog outcomes. |
+| `/imports/{job_id}/series/{series_id}/candidates` | Verified library series for an unmatched group, with eligibility and reasons. |
 | `/imports/{job_id}/files` | Staged files, original issue numbers, match IDs, edition conflicts and outstanding metadata or misplaced-source reviews. |
+| `/imports/{job_id}/files/{file_id}/candidates` | Verified issues in the linked series, with edition details, eligibility and reasons. |
 | `/imports/{job_id}/story-arcs` | Staged arcs with entry counts by resolution state. |
 
 Lists accept `limit` and `offset`. Job lists support `handling`, `status` and
@@ -861,8 +863,24 @@ endpoints above. Each action needs its own preview and approval. Matching
 uses the staged scan evidence and saved verified Metron or GCD links. It
 does not reread the archive, contact providers or change any library links.
 
-1. If the group offers `match_series`, find a series with `GET /series?q=Harbor`.
-   Preview the group and the **library** series:
+The candidate GETs below require only `read`. Use staged IDs in the URL.
+Both accept `limit`, `offset` and optional `q` (series title or issue number
+or title). Only saved targets with verified Metron or GCD links appear.
+Results include blocked rows in the page total. An empty list means no
+verified target matched the filters, not that a provider was searched.
+
+Each row includes `eligible`, a machine-readable `blocked_reason` and a
+display `message`. Both reason and message are null when eligible. Eligibility
+means the target can be reviewed, not that it is the best match. For example,
+`issue_number_conflict` means the embedded number disagrees, while `owned`
+includes additional digital copies. Listing candidates never selects a target
+or returns a confirmation token. Preview and confirmation recheck the evidence.
+If the staged item is no longer available for matching, reload Import Review
+after HTTP 409. A staged ID outside this job returns HTTP 404.
+
+1. If the group offers `match_series`, use
+   `GET /imports/{job_id}/series/17/candidates?q=Harbor`. Preview the group
+   and the **library** series using the chosen row's `target_series.id`:
 
 ```json
 {"action":"match_series","series_id":17,"library_series_id":304}
@@ -872,8 +890,10 @@ Inspect `target_series`, including its verified `provider_ids`, and the
 affected file count. After confirmation the group is a `duplicate`, meaning
 the series already exists in the library. This does not establish ownership.
 
-2. Reload the staged files. For a file offering `match_file`, choose an
-   issue from `GET /series/304/issues` and preview the pair:
+2. Reload the staged files. For a file offering `match_file`, compare the
+   `target_issue` and `target_editions` returned by
+   `GET /imports/{job_id}/files/42/candidates?q=13A`. Use the chosen
+   `target_issue.id` to preview the pair:
 
 ```json
 {"action":"match_file","file_id":42,"library_issue_id":812}
