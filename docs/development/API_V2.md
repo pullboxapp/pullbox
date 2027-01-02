@@ -909,6 +909,44 @@ reassigns another file or reopens a completed job.
    decision if the file should be imported. Execution still requires its own
    preview, source verification and approvals.
 
+### Completed import recovery candidates
+
+Use `GET /imports/follow-up` and the job's `series` and `files` lists with
+`follow_up_only=true` to find outstanding work. The following **read-only**
+routes are for completed folder imports, not active Review jobs. Both require
+only `read`, take staged IDs and accept `q`, `limit` and `offset`.
+
+| GET | Saved library evidence |
+| --- | --- |
+| `/imports/{job_id}/follow-up/series/{series_id}/candidates` | Verified Metron or GCD series for an unresolved group. A known series identity restricts results to its verified owner. |
+| `/imports/{job_id}/follow-up/files/{file_id}/candidates` | Verified issues and edition details for an unmatched file within the linked series. |
+
+For example, `GET /imports/7/follow-up/files/42/candidates?q=13A`
+returns the same candidate fields as Import Review. Inspect `eligible`,
+`blocked_reason` and `message` on each row. A resolved file can prevent
+changing its entire group without preventing inspection of unmatched siblings.
+If the series is already linked, go directly to the file candidates.
+
+An empty page means no saved targets matched the filter or page. Pullbox
+does not substitute a title search for missing or conflicting IDs. A staged
+ID outside this job returns HTTP 404. For HTTP 409, check `error.code`:
+
+| Code | Next step |
+| --- | --- |
+| `IMPORT_FOLLOW_UP_UNAVAILABLE` | Check Import History for completion, holds or rollback. Use only outstanding items. |
+| `IMPORT_SERIES_REQUIRED` | Choose the series in Follow-up before reviewing its files. |
+| `IMPORT_SERIES_MISSING` | Review Add Series for the identified series. |
+| `IMPORT_SERIES_UNVERIFIED` or `IMPORT_SERIES_CONFLICT` | Compare the saved provider links and source evidence. |
+| `IMPORT_SOURCE_RECHECK` or `IMPORT_SAFETY_REVIEW` | Resolve source verification or archive safety in Pullbox. |
+| `IMPORT_SOURCE_HELD` | Review an existing selection or conflicting file match. |
+| `IMPORT_DESTINATION_REMOVED` | Start a new import with an enabled destination. |
+| `IMPORT_SOURCE_UNSUPPORTED` | Use Pullbox for Mylar or Comic Vine decisions. |
+
+Eligibility is not approval to recover a file. These reads do not contact
+providers, open files, issue tokens or change the job. Resolve the outstanding
+items in Pullbox. The Review preview and confirmation routes do not accept
+these completed jobs for matching.
+
 ## Import activity and file outcomes
 
 These GETs require only `read`. They report committed database state, not a

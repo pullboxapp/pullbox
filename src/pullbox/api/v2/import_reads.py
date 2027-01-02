@@ -38,6 +38,7 @@ from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services import api_import_activity as activity
 from pullbox.services import api_import_candidates as candidates
 from pullbox.services import api_import_controls as controls
+from pullbox.services import api_import_follow_up as recovery
 from pullbox.services import api_imports as workspace
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_catalog_outcomes import MANUAL_CATALOG_OUTCOMES, catalog_outcome
@@ -214,6 +215,38 @@ async def import_issue_candidates(
     response.headers["Cache-Control"] = "no-store"
     group, file, series, namespace = await candidates.file_context(session, job_id, file_id)
     query = native_issue_query(series.id, namespace, page.q or "", include_other_native=True)
+    rows, total = await select_page(session, query, page)
+    return page.result(await candidates.issue_candidates(session, group, file, series, rows), total)
+
+
+@router.get("/{job_id}/follow-up/series/{series_id}/candidates", openapi_extra=read.schema)
+async def import_recovery_series_candidates(
+    session: DbSession,
+    job_id: RecordId,
+    series_id: RecordId,
+    page: Annotated[CandidatePage, Query()],
+    key: Reader,
+    response: Response,
+) -> PaginatedResponse[SeriesCandidate]:
+    response.headers["Cache-Control"] = "no-store"
+    group, owner = await recovery.series_context(session, job_id, series_id)
+    query = library_series_query(page.q or "", series_id=owner)
+    rows, total = await select_page(session, query, page)
+    return page.result(await candidates.series_candidates(session, group, rows), total)
+
+
+@router.get("/{job_id}/follow-up/files/{file_id}/candidates", openapi_extra=read.schema)
+async def import_recovery_issue_candidates(
+    session: DbSession,
+    job_id: RecordId,
+    file_id: RecordId,
+    page: Annotated[CandidatePage, Query()],
+    key: Reader,
+    response: Response,
+) -> PaginatedResponse[IssueCandidate]:
+    response.headers["Cache-Control"] = "no-store"
+    group, file, series, namespace, both = await recovery.file_context(session, job_id, file_id)
+    query = native_issue_query(series.id, namespace, page.q or "", include_other_native=both)
     rows, total = await select_page(session, query, page)
     return page.result(await candidates.issue_candidates(session, group, file, series, rows), total)
 
