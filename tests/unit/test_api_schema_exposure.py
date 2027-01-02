@@ -20,6 +20,7 @@ LIBRARY = {
     "story-arcs/{arc_id}/memberships",
     "pull-list",
     "whats-new",
+    "downloads",
 }
 
 
@@ -64,6 +65,21 @@ def test_only_public_operations_are_registered_and_documented(monkeypatch, reade
         for method in route.methods
     }
     assert registered == expected.keys()
+    download_state = schema["components"]["schemas"]["DownloadSummary"]["properties"]["state"]
+    state_name = download_state["$ref"].rsplit("/", 1)[-1]
+    assert set(schema["components"]["schemas"][state_name]["enum"]) == {
+        "queued",
+        "sent",
+        "downloading",
+        "finalizing",
+        "paused",
+        "retry_pending",
+        "confirming",
+        "needs_review",
+        "completed",
+        "cancelled",
+        "failed",
+    }
     encoded = json.dumps(schema)
     for stale in (
         "/api/v1/",

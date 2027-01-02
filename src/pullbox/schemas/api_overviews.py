@@ -1,12 +1,15 @@
-"""Public read models for the Pull List and cached releases."""
+"""Public read models for the Pull List, cached releases and download status."""
 
 from datetime import date as calendar_date
 from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from pullbox.api.v2.contracts import Page
+from pullbox.core.acquisition import AcquisitionProtocol
+from pullbox.models.download import DownloadState
 from pullbox.schemas.pagination import PaginatedResponse
 from pullbox.services.pull_list_page import PULL_LIST_SORTS
 from pullbox.services.whats_new_issue_state import ReleaseIssueStatus
@@ -67,6 +70,43 @@ class PullSeries(_Projection):
 
 class PullListPage(PaginatedResponse[PullSeries]):
     summary: PullTotals
+
+
+class DownloadQuery(Page):
+    view: Literal["queue", "history"] = Field(
+        default="queue",
+        description="Saved transfers or download outcomes, excluding Post-Processing history. "
+        "Does not contact download clients.",
+    )
+
+
+class DownloadStatus(StrEnum):
+    """Transfer outcomes only, not the legacy Post-Processing states."""
+
+    QUEUED = DownloadState.QUEUED
+    SENT = DownloadState.SENT
+    DOWNLOADING = DownloadState.DOWNLOADING
+    FINALIZING = DownloadState.FINALIZING
+    PAUSED = DownloadState.PAUSED
+    RETRY_PENDING = DownloadState.RETRY_PENDING
+    COMPLETED = DownloadState.COMPLETED
+    FAILED = DownloadState.FAILED
+    CANCELLED = "cancelled"
+    CONFIRMING = "confirming"
+    NEEDS_REVIEW = "needs_review"
+
+
+class DownloadSummary(BaseModel):
+    id: int
+    series_id: int
+    series_title: str
+    issue_id: int
+    number: str
+    state: DownloadStatus
+    protocol: AcquisitionProtocol
+    size_bytes: int | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class ReleaseQuery(_ListQuery):

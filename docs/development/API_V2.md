@@ -26,6 +26,7 @@ Paths below are relative to `/api/v2`. All operations require a valid key.
 | `library:read` | GET `/library/stats`, `/series`, `/series/{series_id}`, `/issues`, `/issues/{issue_id}` |
 | `library:read` | GET `/story-arcs`, `/story-arcs/{arc_id}`, `/story-arcs/{arc_id}/memberships` |
 | `library:read` | GET `/pull-list`, `/whats-new` (cached releases) |
+| `library:read` | GET `/downloads` (saved queue or download history) |
 | `health:read` | GET `/health` (saved summary, no live probes) |
 | `reading:read` | GET `/reading`, `/reader/issues/{issue_id}/state` |
 | `reading:read` and `reading:write` | PUT `/reader/issues/{issue_id}/completion`, `/reader/issues/{issue_id}/want-to-read` |
@@ -36,6 +37,22 @@ To update a reading flag, first retrieve the issue state and supply its
 `state_version` as `expected_version` alongside the boolean `completed` or
 `want_to_read`. A stale version requires rereading the state before deciding
 whether to retry.
+
+## Download Status
+
+`GET /api/v2/downloads` returns saved queue entries, newest first. Use
+`?view=history` for download outcomes ordered by last update. Both views
+accept `limit` (1 to 200, default 50) and `offset` (default 0). For example:
+`GET /api/v2/downloads?view=history&limit=10`.
+
+Each item identifies the library series and issue, protocol, state, size in
+bytes when known, and timestamps. A submission awaiting confirmation shows
+`confirming` or `needs_review`; user cancellations show `cancelled`. A
+`completed` transfer is not proof of import. Imported items and processing
+failures belong to Post-Processing, not Downloads.
+
+This read never polls clients, starts transfers or changes the queue. Release
+names, paths, URLs, client identifiers and raw errors are not returned.
 
 ## Maintaining the contract
 

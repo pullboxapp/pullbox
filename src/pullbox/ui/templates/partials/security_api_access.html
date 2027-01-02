@@ -42,7 +42,7 @@
             <legend class="text-sm font-medium text-pb-text">Permissions</legend>
             <p class="mt-1 text-xs text-pb-text-sec">Choose at least one permission. Grant only what the integration needs.</p>
             <div class="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
-              {% for scope, label in [('library:read', 'Read library'), ('health:read', 'Read health'), ('reading:read', 'View my reading activity'), ('reading:write', 'Update my reading activity')] if reader_enabled or not scope.startswith('reading:') %}
+              {% for scope, label in [('library:read', 'Read library and download status'), ('health:read', 'Read health'), ('reading:read', 'View my reading activity'), ('reading:write', 'Update my reading activity')] if reader_enabled or not scope.startswith('reading:') %}
               <label class="flex items-center gap-2">
                 <input type="checkbox" x-model="keyScopes" value="{{ scope }}"> {{ label }}
               </label>

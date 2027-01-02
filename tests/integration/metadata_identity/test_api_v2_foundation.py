@@ -89,6 +89,7 @@ async def test_versions_and_revocation(
         "GET /api/v2/series",
         "GET /api/v2/issues",
         "GET /api/v2/story-arcs",
+        "GET /api/v2/downloads",
     } <= set(operations)
     assert all(operation.startswith("GET ") for operation in operations)
     assert (await client.get("/api/v1/library/stats", headers=key)).status_code == 401
@@ -119,6 +120,7 @@ async def test_independent_grants_and_expiration(
         assert info["scopes"] == [grant]
         assert f"GET {CAPABILITIES}" in info["operations"]
         assert f"GET {STATS}" not in info["operations"]
+        assert "GET /api/v2/downloads" not in info["operations"]
         assert ("GET /api/v2/health" in info["operations"]) == (grant == "health:read")
         assert ("GET /api/v2/reading" in info["operations"]) == (grant == "reading:read")
         assert (await client.get(KEYS, headers=key)).status_code == 401
@@ -281,6 +283,9 @@ async def test_retired_routes_are_not_just_hidden(authenticated_client, unauthen
     for verb, path in (
         ("GET", "/dashboard"),
         ("GET", "/downloads/queue"),
+        ("GET", "/downloads/history"),
+        ("POST", "/downloads/1/retry"),
+        ("POST", "/downloads/1/cancel"),
         ("GET", "/system/tasks"),
         ("GET", "/health/incidents"),
         ("POST", "/import/scans"),
@@ -293,5 +298,5 @@ async def test_retired_routes_are_not_just_hidden(authenticated_client, unauthen
     assert (await unauthenticated_client.get("/api/v2/health", headers=key)).status_code == 200
     assert (
         len((await unauthenticated_client.get(CAPABILITIES, headers=key)).json()["operations"])
-        == 16
+        == 17
     )

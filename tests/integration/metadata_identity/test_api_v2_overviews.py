@@ -1,4 +1,4 @@
-"""Phase 15: read-only library summaries and local release discovery."""
+"""Read-only library summaries, download snapshots and local release discovery."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -7,7 +7,9 @@ from sqlalchemy import select
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, IssueStatus, Series, SeriesExternalIdentity
+from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.whats_new import WhatsNewReleaseCache
+from pullbox.services.submission_guard import AIRDC_RETRY_PENDING
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
 from tests.integration.metadata_identity.test_api_v2_foundation import access as access
 from tests.integration.metadata_identity.test_api_v2_foundation import issue_key
@@ -20,7 +22,7 @@ from tests.integration.metadata_identity.test_whats_new_issue_state import (
 )
 
 pytest_plugins = ["conftest_security"]
-ROUTES = ("/pull-list", "/whats-new")
+ROUTES = ("/pull-list", "/whats-new", "/downloads")
 
 
 async def test_overview_grants_and_no_commands(authenticated_client, unauthenticated_client):
@@ -38,6 +40,84 @@ async def test_overview_grants_and_no_commands(authenticated_client, unauthentic
         assert (await guest.get(path + "?refresh=true", headers=key)).status_code == 422
         result = await guest.get(path, headers=key)
         assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
+
+
+async def test_downloads_are_safe_paged_snapshots(access, sec_db, tmp_path):
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    async with sec_db.begin() as db:
+        _, series, issue = await prepare(db, tmp_path, number="3A")
+
+        def add(state, client=DownloadClientType.SABNZBD, **fields):
+            row = DownloadHistory(
+                issue_id=issue.id,
+                title="private-value.cbz",
+                download_url="https://private-value.invalid/",
+                download_client=client,
+                state=state,
+                created_at=now,
+                updated_at=now,
+                **fields,
+            )
+            db.add(row)
+            return row
+
+        active = add(
+            DownloadState.DOWNLOADING,
+            DownloadClientType.QBITTORRENT,
+            file_size=1234,
+            external_id="private-value",
+        )
+        add(DownloadState.PAUSED, DownloadClientType.DIRECT)
+        add(DownloadState.RETRY_PENDING, DownloadClientType.AIRDCPP)
+        add(DownloadState.QUEUED, DownloadClientType.AIRDCPP, error_message=AIRDC_RETRY_PENDING)
+        held = add(DownloadState.QUEUED, submission_hold={"manual": True, "id": "private-value"})
+        add(DownloadState.COMPLETED, downloaded_path="/private-value")
+        add(DownloadState.FAILED, error_message="private-value")
+        add(DownloadState.FAILED, error_message="Cancelled by user")
+        # Imported copies and post-processing failures belong to another workflow.
+        add(DownloadState.COMPLETED, imported_at=now)
+        add(DownloadState.FAILED, downloaded_path="/private-value")
+        add(DownloadState.FAILED, DownloadClientType.DIRECT, final_path="/private-value")
+        add(DownloadState.IMPORTED)
+        add(DownloadState.POST_PROCESSING)
+
+    first = await access("/downloads?limit=3")
+    assert first["total"] == 5 and first["has_more"]
+    assert [item["state"] for item in first["items"]] == [
+        "needs_review",
+        "confirming",
+        "retry_pending",
+    ]
+    last = await access("/downloads?view=queue&offset=3&limit=2")
+    assert not last["has_more"]
+    paused, item = last["items"]
+    assert paused["state"] == "paused" and paused["protocol"] == "direct"
+    assert item == {
+        "id": active.id,
+        "series_id": series.id,
+        "series_title": series.title,
+        "issue_id": issue.id,
+        "number": "3A",
+        "state": "downloading",
+        "protocol": "torrent",
+        "size_bytes": 1234,
+        "created_at": "2026-10-01T00:00:00Z",
+        "updated_at": "2026-10-01T00:00:00Z",
+    }
+    history = await access("/downloads?view=history")
+    assert history["total"] == 3
+    assert [item["state"] for item in history["items"]] == ["cancelled", "failed", "completed"]
+    async with sec_db() as db:
+        saved = await db.get(DownloadHistory, held.id)
+        assert saved.state == DownloadState.QUEUED
+        assert saved.submission_hold == held.submission_hold and saved.updated_at == now
+
+
+async def test_download_bounds_and_permissions(access):
+    await access("/downloads", key="health", status=403)
+    for query in ("limit=201", "offset=-1", "view=all", "cancel=1"):
+        await access("/downloads?" + query, status=422)
+    assert (await access("/downloads"))["items"] == []
 
 
 async def test_pull_list_uses_real_ownership_and_keeps_paused_reviews(access, sec_db, tmp_path):
