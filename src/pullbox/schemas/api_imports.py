@@ -95,6 +95,37 @@ class IssueCandidate(MatchCandidate):
     target_editions: list[str]
 
 
+type RecoveryBlock = (
+    MatchBlock
+    | Literal[
+        "archived",
+        "job_unavailable",
+        "destination_removed",
+        "destination_unavailable",
+        "series_unverified",
+        "issue_missing",
+        "file_conflict",
+        "safety_review",
+        "source_recheck",
+        "source_changed",
+    ]
+)
+
+
+class RecoveryReadiness(BaseModel):
+    job_id: int
+    series_id: int
+    file_id: int
+    library_series_id: int | None
+    library_issue_id: int | None
+    handling: ImportFileHandlingMode
+    other_files_to_review: int
+    source_check_required: Literal[True] = True
+    ready_for_review: bool
+    blocked_reason: RecoveryBlock | None
+    message: str
+
+
 class ImportRecord(BaseModel):
     id: int
     source_type: ImportSourceType

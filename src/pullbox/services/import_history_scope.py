@@ -58,7 +58,7 @@ def pending_issue_choice() -> ColumnElement[bool]:
     return and_(
         ImportedFile.status == ImportedFileStatus.MATCHED,
         ImportedFile.include_in_import.is_(False),
-        ImportedFile.matched_issue_id.is_not(None),
+        # Deleting the target clears its FK, not the outstanding recovery decision.
         ImportedFile.library_file_id.is_(None),
         ImportedFile.diagnostics["follow_up_issue_choice"].as_boolean().is_(True),
     )

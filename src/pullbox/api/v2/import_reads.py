@@ -8,6 +8,7 @@ from sqlalchemy.orm import load_only
 
 from pullbox.api.deps import DbSession
 from pullbox.api.v2.catalog import RecordId, read, select_page
+from pullbox.api.v2.contracts import Input
 from pullbox.models.import_job import ImportedFile as File
 from pullbox.models.import_job import ImportedFileStatus, ImportJobLog, ImportSeriesStatus
 from pullbox.models.import_job import ImportedSeries as Group
@@ -30,6 +31,7 @@ from pullbox.schemas.api_imports import (
     ImportRecord,
     IssueCandidate,
     JobActivity,
+    RecoveryReadiness,
     SeriesCandidate,
     SeriesPage,
     SeriesRecord,
@@ -39,6 +41,7 @@ from pullbox.services import api_import_activity as activity
 from pullbox.services import api_import_candidates as candidates
 from pullbox.services import api_import_controls as controls
 from pullbox.services import api_import_follow_up as recovery
+from pullbox.services import api_import_readiness as readiness
 from pullbox.services import api_imports as workspace
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_catalog_outcomes import MANUAL_CATALOG_OUTCOMES, catalog_outcome
@@ -250,6 +253,20 @@ async def import_recovery_issue_candidates(
     query = native_issue_query(series.id, namespace, page.q or "", include_other_native=both)
     rows, total = await select_page(session, query, page)
     return page.result(await candidates.issue_candidates(session, group, file, series, rows), total)
+
+
+@router.get("/{job_id}/follow-up/files/{file_id}/readiness", openapi_extra=read.schema)
+async def import_recovery_readiness(
+    session: DbSession,
+    job_id: RecordId,
+    file_id: RecordId,
+    options: Annotated[Input, Query()],
+    key: Reader,
+    response: Response,
+) -> RecoveryReadiness:
+    """Check saved evidence for a staged match without inspecting the source or starting work."""
+    response.headers["Cache-Control"] = "no-store"
+    return await readiness.check(session, job_id, file_id)
 
 
 @router.get("/{job_id}/files", openapi_extra=read.schema)

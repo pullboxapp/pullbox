@@ -61,7 +61,7 @@ def _unverified() -> PullboxError:
     )
 
 
-async def _group(
+async def require_group(
     session: AsyncSession, job: ImportJob, series_id: int, *, lock: bool = False
 ) -> ImportedSeries:
     group = await session.get(ImportedSeries, series_id, with_for_update=lock)
@@ -106,6 +106,16 @@ def _check_file(file: ImportedFile, group: ImportedSeries) -> None:
         ImportedFileStatus.CONFLICT,
     }:
         raise _unavailable()
+    check_source_holds(file)
+    if not workspace.unmatched_file(file) or protected_file(file, group, allow_native=True):
+        raise PullboxError(
+            "Review the file's existing selection or match in Import Follow-up first.",
+            "IMPORT_SOURCE_HELD",
+            409,
+        )
+
+
+def check_source_holds(file: ImportedFile) -> None:
     details = file.diagnostics or {}
     if file.status == ImportedFileStatus.SAFETY_BLOCKED or any(
         details.get(key) for key in ("safety_review", "safety_block", "safety_exception")
@@ -123,15 +133,9 @@ def _check_file(file: ImportedFile, group: ImportedSeries) -> None:
             "IMPORT_SOURCE_RECHECK",
             409,
         )
-    if not workspace.unmatched_file(file) or protected_file(file, group, allow_native=True):
-        raise PullboxError(
-            "Review the file's existing selection or match in Import Follow-up first.",
-            "IMPORT_SOURCE_HELD",
-            409,
-        )
 
 
-async def _verified_owner(session: AsyncSession, group: ImportedSeries) -> int | None:
+async def verified_owner(session: AsyncSession, group: ImportedSeries) -> int | None:
     """Never broaden an exact or previously selected series into a title search."""
     owner_id = group.series_id
     if "metron_import" in group.diagnostics:
@@ -170,14 +174,14 @@ async def series_context(
     session: AsyncSession, job_id: int, series_id: int
 ) -> tuple[ImportedSeries, int | None]:
     job = await workspace.require_job(session, job_id)
-    group = await _group(session, job, series_id)
+    group = await require_group(session, job, series_id)
     if group.status not in {
         ImportSeriesStatus.NO_MATCH,
         ImportSeriesStatus.RECOVERY_PENDING,
         ImportSeriesStatus.DUPLICATE,
     }:
         raise _unavailable()
-    owner = await _verified_owner(session, group)
+    owner = await verified_owner(session, group)
     if group.status == ImportSeriesStatus.DUPLICATE and owner is None:
         raise _unavailable()
     await _members(session, group, lock=False, capture=False)
@@ -225,7 +229,7 @@ async def _series_review(
 ) -> tuple[ImportReview, dict[str, Any], ImportJob, ImportedSeries]:
     lock = confirmation is not None
     job = await review.review_job(session, job_id, lock=lock)
-    group = await _group(session, job, series_id, lock=lock)
+    group = await require_group(session, job, series_id, lock=lock)
     if (
         group.status != ImportSeriesStatus.NO_MATCH
         or group.series_id is not None
@@ -233,7 +237,7 @@ async def _series_review(
         or "manual_library_series" in group.diagnostics
     ):
         raise _unavailable()
-    owner = await _verified_owner(session, group)
+    owner = await verified_owner(session, group)
     if owner is not None and request.library_series_id != owner:
         raise _unverified()
     count, members = await _members(session, group, lock=lock, capture=True)
@@ -293,7 +297,7 @@ async def file_context(
     file = await session.get(ImportedFile, file_id, with_for_update=lock)
     if not file or file.import_job_id != job.id:
         raise NotFoundError("ImportedFile", file_id)
-    group = await _group(session, job, file.import_series_id, lock=lock)
+    group = await require_group(session, job, file.import_series_id, lock=lock)
     _check_file(file, group)
     if not group.series_id:
         raise PullboxError(
@@ -301,7 +305,7 @@ async def file_context(
             "IMPORT_SERIES_REQUIRED",
             409,
         )
-    if await _verified_owner(session, group) != group.series_id:
+    if await verified_owner(session, group) != group.series_id:
         raise _unverified()
     try:
         _, _, _, series, namespace = await native_review_context(

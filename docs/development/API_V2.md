@@ -1017,6 +1017,53 @@ Its outcome lists `recovery_pending` in `follow_up_reasons`. The event
 Neither request opens the archive, contacts providers, changes ownership
 or queues work. Recovery requires a separate, fresh review in Pullbox.
 
+### Check recovery readiness
+
+Use `GET /imports/{job_id}/follow-up/files/{file_id}/readiness` with
+`read` and the staged file ID. This check is for a confirmed **Follow-up**
+issue choice, not an ordinary unselected match. It accepts no parameters.
+
+```json
+{
+  "job_id": 7,
+  "series_id": 19,
+  "file_id": 42,
+  "library_series_id": 81,
+  "library_issue_id": 812,
+  "handling": "managed_copy",
+  "other_files_to_review": 1,
+  "source_check_required": true,
+  "ready_for_review": true,
+  "blocked_reason": null,
+  "message": "Review recovery in Pullbox. The source file has not been checked."
+}
+```
+
+`ready_for_review` applies only to this file's **saved evidence**. It is
+not permission to recover the file. `other_files_to_review` counts siblings
+that also require a decision at recovery, including other staged matches.
+A positive result does not establish that the group is ready to import.
+
+For a blocked choice the response is still HTTP 200. Use `blocked_reason`
+for the first blocker and `message` for the next step. Check again after
+addressing it.
+
+| Reason | Where to review |
+| --- | --- |
+| `archived`, `job_unavailable` | Import History, including active work and rollback holds. |
+| `destination_removed`, `destination_unavailable` | The retained destination and its configured permissions. In-place registration requires an enabled root covering the saved source path. |
+| `safety_review`, `source_recheck`, `source_changed`, `file_conflict` | The saved inspection, duplicate decisions and safety holds in Follow-up. |
+| `series_unverified`, `issue_missing` | The linked series and issue. A removed target may have a null library ID. |
+| Other candidate reasons | The same identity, number, edition, source evidence, ownership, download and competing-file checks used for issue candidates. |
+
+An unknown file or a file belonging to another job returns HTTP 404.
+HTTP 409 with `IMPORT_RECOVERY_NOT_STAGED` means there is no pending
+Follow-up match for this file. Reload its outcome before continuing.
+
+This GET never inspects archives, contacts providers, changes the match,
+issues an approval or starts recovery. A separate recovery review must
+still verify the actual source, destination and filesystem permissions.
+
 ## Import activity and file outcomes
 
 These GETs require only `read`. They report committed database state, not a

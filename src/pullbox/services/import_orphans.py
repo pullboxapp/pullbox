@@ -109,18 +109,21 @@ _ACTIVE_ORPHAN_STATUSES = (
 _UNRESOLVED_TARGET_ERROR = "Could not resolve to a library issue"
 
 
+ORPHAN_DECISION_STATUSES = (
+    ImportedFileStatus.PENDING,
+    ImportedFileStatus.MATCHED,
+    ImportedFileStatus.CONFIRMED,
+    ImportedFileStatus.CONFLICT,
+    ImportedFileStatus.NO_MATCH,
+)
+
+
 def requires_orphan_issue_decision(file: ImportedFile) -> bool:
     """Return whether Follow-up should ask for an issue assignment or skip."""
     if file.status is ImportedFileStatus.FAILED:
         block = dict(file.diagnostics or {}).get("source_revalidation")
         return isinstance(block, dict) and block.get("code") == "source_identity_changed"
-    return file.status in {
-        ImportedFileStatus.PENDING,
-        ImportedFileStatus.MATCHED,
-        ImportedFileStatus.CONFIRMED,
-        ImportedFileStatus.CONFLICT,
-        ImportedFileStatus.NO_MATCH,
-    }
+    return file.status in ORPHAN_DECISION_STATUSES
 
 
 def _saved_target_provider_ids(file: ImportedFile) -> set[int]:
