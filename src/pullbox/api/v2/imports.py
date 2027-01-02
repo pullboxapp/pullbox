@@ -13,11 +13,14 @@ from pullbox.api.v2.contracts import Input
 from pullbox.api.v2.metadata_workflows import Publisher, publish
 from pullbox.core.api_keys import ApiScope
 from pullbox.core.exceptions import ConfigurationError, ValidationError
+from pullbox.core.file_safety import FileSafetyError
 from pullbox.schemas.api_imports import (
     ConfirmExecution,
     ConfirmFollowUpIssue,
     ConfirmFollowUpSeries,
+    ConfirmRecovery,
     ConfirmReview,
+    FileOutcome,
     FileRecord,
     FollowUpIssueRequest,
     FollowUpSeriesRequest,
@@ -25,13 +28,16 @@ from pullbox.schemas.api_imports import (
     ImportExecution,
     ImportRecord,
     ImportReview,
+    RecoveryPreview,
     ReviewRequest,
     SeriesRecord,
 )
 from pullbox.schemas.api_metadata import ControlApproval, MetadataControl
+from pullbox.services import api_import_activity as activity
 from pullbox.services import api_import_controls as controls
 from pullbox.services import api_import_execution as execution
 from pullbox.services import api_import_follow_up as recovery
+from pullbox.services import api_import_recovery as staged
 from pullbox.services import api_import_review as review
 from pullbox.services.api_imports import job_records, require_job
 from pullbox.services.auth_service import ApiPrincipal
@@ -161,6 +167,60 @@ async def confirm_import_follow_up_issue(
         file_id=file_id,
         library_issue_id=body.library_issue_id,
         actor=key.user_id,
+    )
+    return result
+
+
+@router.post("/{job_id}/follow-up/files/{file_id}/recover/preview", openapi_extra=publish.schema)
+async def preview_import_recovery(
+    job_id: RecordId,
+    file_id: RecordId,
+    session: DbSession,
+    body: Input,
+    key: Publisher,
+    response: Response,
+) -> RecoveryPreview:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await staged.preview(session, job_id, file_id, key)
+    except (ConfigurationError, ValidationError, FileSafetyError, OSError, ValueError) as exc:
+        raise review.conflict() from exc
+
+
+@router.post("/{job_id}/follow-up/files/{file_id}/recover/confirm", openapi_extra=publish.schema)
+async def confirm_import_recovery(
+    job_id: RecordId,
+    file_id: RecordId,
+    session: DbSession,
+    body: ConfirmRecovery,
+    key: Publisher,
+    response: Response,
+) -> FileOutcome:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        await staged.confirm(session, job_id, file_id, key, body)
+        await session.commit()
+    except (
+        ConfigurationError,
+        ValidationError,
+        IntegrityError,
+        FileSafetyError,
+        OSError,
+        ValueError,
+    ) as exc:
+        await session.rollback()
+        logger.info(
+            "import_api_recovery_blocked", job_id=job_id, file_id=file_id, reason=type(exc).__name__
+        )
+        raise review.conflict() from exc
+    result = await activity.outcome(session, await require_job(session, job_id), file_id)
+    logger.info(
+        "import_api_recovery_confirmed",
+        job_id=job_id,
+        file_id=file_id,
+        actor=key.user_id,
+        issue_id=body.library_issue_id,
+        status=result.file.status,
     )
     return result
 

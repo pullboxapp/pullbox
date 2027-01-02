@@ -19,7 +19,13 @@ from pullbox.models.import_job import ImportJob as Job
 from pullbox.models.library import LibraryRoot
 from pullbox.models.story_arc_import import ImportedStoryArc as Arc
 from pullbox.models.story_arc_import import ImportedStoryArcEntry as Entry
-from pullbox.schemas.api_imports import ConfirmReview, ImportReview, ReviewAction, ReviewRequest
+from pullbox.schemas.api_imports import (
+    ConfirmReview,
+    ImportReview,
+    RecoveryPreview,
+    ReviewAction,
+    ReviewRequest,
+)
 from pullbox.schemas.import_job import OrphanRecoveryDecision
 from pullbox.services import api_import_matches as matches
 from pullbox.services import api_imports as workspace
@@ -199,7 +205,7 @@ async def _review(
 
 def bind_review(
     key: ApiPrincipal,
-    review: ImportReview,
+    review: ImportReview | RecoveryPreview,
     proof: list[str],
     confirmation: str | None,
     *,

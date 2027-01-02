@@ -978,7 +978,8 @@ the preview. On HTTP 409, reload the candidates and review again.
 
 Use the file candidate GET above to inspect possible issue matches. Choosing
 a series does not select issues, reopen the job, read or write archives,
-contact providers or schedule recovery. Review file recovery in Pullbox.
+contact providers or schedule recovery. Stage an issue choice before reviewing
+file recovery.
 
 ### Choose a saved issue in Follow-up
 
@@ -1015,7 +1016,7 @@ The file remains in Follow-up, even if it was the last unmatched file.
 Its outcome lists `recovery_pending` in `follow_up_reasons`. The event
 `import_follow_up_issue_matched` records the choice, not a registration.
 Neither request opens the archive, contacts providers, changes ownership
-or queues work. Recovery requires a separate, fresh review in Pullbox.
+or queues work. Recovery requires a separate, fresh review.
 
 ### Check recovery readiness
 
@@ -1063,6 +1064,52 @@ Follow-up match for this file. Reload its outcome before continuing.
 This GET never inspects archives, contacts providers, changes the match,
 issues an approval or starts recovery. A separate recovery review must
 still verify the actual source, destination and filesystem permissions.
+
+### Recover one staged issue
+
+Both POSTs require `read`, `library:write` and `metadata:write`. Use the
+**staged file ID** of a confirmed Metron or GCD match in a completed folder
+import. The file must be the only remaining decision in its group. Resolve
+other outstanding files, including failures and safety holds, in Import
+Follow-up first. Skipped and already imported files stay untouched.
+
+1. POST `{}` to `/imports/{job_id}/follow-up/files/{file_id}/recover/preview`.
+   Unlike the readiness GET, this reads the source archive, checks its scan
+   identity and safety, and verifies the destination. It does not register
+   the file or change the library.
+2. Check `file`, `target_series`, `target_issue`, `target_library_root_id`
+   and `handling`. A `managed_copy` preserves the original. An `in_place`
+   registration must have one eligible reference root and cannot convert or
+   update the original. No server paths are accepted or returned.
+3. Within ten minutes, use the same key and the **recovery** token to POST
+   to `/imports/{job_id}/follow-up/files/{file_id}/recover/confirm`. For
+   example, to approve a managed copy with XML updates but no conversion:
+
+```json
+{
+  "file_id": 42,
+  "library_issue_id": 812,
+  "confirmation": "<recovery preview token>",
+  "confirm": true,
+  "confirm_files": true,
+  "confirm_conversion": false,
+  "confirm_xml": true
+}
+```
+
+Use `file.id` and `target_issue.id` from the preview. The last two flags
+must match `conversion` and `xml` exactly. XML updates use saved metadata
+and may require conversion to CBZ. Approve both when shown. These flags
+do not override the saved import policy. Moves, replacements, safety
+exceptions, acquisition and Story Arc placement are not supported.
+
+Confirmation rechecks the match, ownership, source contents, destination
+and approved effects. HTTP 409 means to review the current state and
+preview again. HTTP 422 means to check the request and approvals.
+HTTP 200 returns the file outcome, not a new job. Check `file.status`,
+`registration` and `follow_up_reasons` for the actual result. If the response
+is lost, read `GET /imports/{job_id}/files/{file_id}` before taking further
+action. Do not automatically resubmit.
 
 ## Import activity and file outcomes
 

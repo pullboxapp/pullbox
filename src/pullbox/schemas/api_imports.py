@@ -308,6 +308,32 @@ class ConfirmFollowUpIssue(FollowUpIssueRequest, ImportApproval):
     pass
 
 
+class RecoveryPreview(BaseModel):
+    job_id: int
+    file: FileRecord
+    target_series: SeriesSummary
+    target_issue: IssueSummary
+    handling: ImportFileHandlingMode
+    target_library_root_id: int
+    source_preserved: Literal[True] = True
+    conversion: bool
+    xml: bool
+    confirmation: str
+
+
+class ConfirmRecovery(FollowUpIssueRequest, ImportApproval):
+    file_id: int = Field(strict=True, ge=1, le=2**31 - 1)
+    confirm_files: StrictBool
+    confirm_conversion: StrictBool = False
+    confirm_xml: StrictBool = False
+
+    @model_validator(mode="after")
+    def files_approved(self) -> Self:
+        if not self.confirm_files:
+            raise ValueError("Explicit file approval required")
+        return self
+
+
 class ImportReview(BaseModel):
     job_id: int
     job: ImportRecord | None = None
