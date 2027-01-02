@@ -23,7 +23,7 @@ _TRANSFER_SOURCE_RETRY_DELAYS = (0.0, 0.5, 1.0, 2.0, 4.0)
 
 def copy_with_retries(src: Path, dst: Path, *, preserve_metadata: bool) -> None:
     """Copy a file with brief retries for shared-storage visibility glitches."""
-    copier = shutil.copy2 if preserve_metadata else shutil.copy
+    copier = shutil.copy2 if preserve_metadata else shutil.copyfile
     total_attempts = len(_TRANSFER_SOURCE_RETRY_DELAYS)
 
     for attempt, delay_seconds in enumerate(_TRANSFER_SOURCE_RETRY_DELAYS, start=1):
