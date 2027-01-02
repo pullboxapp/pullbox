@@ -127,6 +127,29 @@ async def _target_series(session: AsyncSession, series_id: int, lock: bool) -> S
     return series
 
 
+async def prepare_series(
+    session: AsyncSession,
+    job: ImportJob,
+    library_series_id: int,
+    review: ImportReview,
+    actor: int,
+    *,
+    lock: bool,
+    follow_up: bool,
+) -> dict[str, Any]:
+    if not review.series or not review.affected_files:
+        raise _blocked()
+    series = await _target_series(session, library_series_id, lock)
+    _, parent, scope = await library_selection_context(
+        session, job.id, review.series.id, actor, follow_up=follow_up
+    )
+    if series_block(parent, series):
+        raise _blocked()
+    identity = await library_series_identity(session, series)
+    review.target_series = (await series_summaries(session, [series]))[0]
+    return {**scope, "target": identity, "title": series.title, "year": series.year_start}
+
+
 async def prepare(
     session: AsyncSession,
     job: ImportJob,
@@ -137,17 +160,13 @@ async def prepare(
     lock: bool,
 ) -> dict[str, Any]:
     """Build the same identity proof as browser review; only its digest leaves this service."""
+    if request.library_series_id:
+        return await prepare_series(
+            session, job, request.library_series_id, review, actor, lock=lock, follow_up=False
+        )
+
     if not review.series or not review.affected_files:
         raise _blocked()
-    if request.library_series_id:
-        series = await _target_series(session, request.library_series_id, lock)
-        _, parent, scope = await library_selection_context(session, job.id, review.series.id, actor)
-        if series_block(parent, series):
-            raise _blocked()
-        identity = await library_series_identity(session, series)
-        review.target_series = (await series_summaries(session, [series]))[0]
-        return {**scope, "target": identity, "title": series.title, "year": series.year_start}
-
     if not review.file or not review.series.library_series_id or not request.library_issue_id:
         raise _blocked()
     # Reuse the execution ownership checks, including additional digital copies.
@@ -181,7 +200,12 @@ async def prepare(
 
 
 async def apply(
-    session: AsyncSession, review: ImportReview, scope: dict[str, Any], actor: int
+    session: AsyncSession,
+    review: ImportReview,
+    scope: dict[str, Any],
+    actor: int,
+    *,
+    follow_up: bool = False,
 ) -> None:
     if not review.series or not review.target_series:
         raise _blocked()
@@ -190,10 +214,16 @@ async def apply(
     token = await sign_review_scope(session, scope)
     if review.action == "match_series":
         await choose_library_series(
-            session, review.job_id, review.series.id, review.target_series.id, actor, token
+            session,
+            review.job_id,
+            review.series.id,
+            review.target_series.id,
+            actor,
+            token,
+            follow_up=follow_up,
         )
-        event = "import_library_series_matched"
-    elif review.file and review.target_issue:
+        event = "import_follow_up_series_matched" if follow_up else "import_library_series_matched"
+    elif not follow_up and review.file and review.target_issue:
         file = await assign_native_issue(
             session,
             review.job_id,

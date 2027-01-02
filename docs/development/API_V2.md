@@ -943,9 +943,42 @@ ID outside this job returns HTTP 404. For HTTP 409, check `error.code`:
 | `IMPORT_SOURCE_UNSUPPORTED` | Use Pullbox for Mylar or Comic Vine decisions. |
 
 Eligibility is not approval to recover a file. These reads do not contact
-providers, open files, issue tokens or change the job. Resolve the outstanding
-items in Pullbox. The Review preview and confirmation routes do not accept
-these completed jobs for matching.
+providers, open files, issue tokens or change the job. The regular Review
+routes do not accept completed jobs for matching.
+
+### Choose a saved series in Follow-up
+
+Both POSTs require `read` and `library:write`. Use the **staged group ID**
+in the URL and the **saved library ID** from an eligible candidate's
+`target_series.id` in the body. This only works for an unselected
+`no_match` group with no previous series choice and at least one unmatched
+file. Skipped files stay skipped. A conflicting identity, safety hold or
+existing file match blocks the group decision.
+
+1. POST to `/imports/{job_id}/follow-up/series/{series_id}/preview`:
+
+```json
+{"library_series_id":81}
+```
+
+Compare `series`, `target_series`, `affected_files` (unmatched files only)
+and `effect`. A verified source identity permits only its saved owner.
+
+2. Within ten minutes, POST to
+   `/imports/{job_id}/follow-up/series/{series_id}/confirm` with the same
+   API key and the returned token:
+
+```json
+{"library_series_id":81,"confirmation":"<preview token>","confirm":true}
+```
+
+The response is the updated staged group in `recovery_pending`. The job
+stays completed. A changed job, group, file or saved identity invalidates
+the preview. On HTTP 409, reload the candidates and review again.
+
+Use the file candidate GET above to inspect possible issue matches. Choosing
+a series does not select issues, reopen the job, read or write archives,
+contact providers or schedule recovery. Review file recovery in Pullbox.
 
 ## Import activity and file outcomes
 

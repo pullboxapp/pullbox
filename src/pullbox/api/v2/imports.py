@@ -15,16 +15,20 @@ from pullbox.core.api_keys import ApiScope
 from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.schemas.api_imports import (
     ConfirmExecution,
+    ConfirmFollowUpSeries,
     ConfirmReview,
+    FollowUpSeriesRequest,
     ImportControlPreview,
     ImportExecution,
     ImportRecord,
     ImportReview,
     ReviewRequest,
+    SeriesRecord,
 )
 from pullbox.schemas.api_metadata import ControlApproval, MetadataControl
 from pullbox.services import api_import_controls as controls
 from pullbox.services import api_import_execution as execution
+from pullbox.services import api_import_follow_up as recovery
 from pullbox.services import api_import_review as review
 from pullbox.services.api_imports import job_records, require_job
 from pullbox.services.auth_service import ApiPrincipal
@@ -72,6 +76,48 @@ async def confirm_import_review(
         actor=key.user_id,
     )
     return (await job_records(session, [await require_job(session, job_id)]))[0]
+
+
+@router.post("/{job_id}/follow-up/series/{series_id}/preview", openapi_extra=decide.schema)
+async def preview_import_follow_up_series(
+    job_id: RecordId,
+    series_id: RecordId,
+    session: DbSession,
+    body: FollowUpSeriesRequest,
+    key: Reviewer,
+    response: Response,
+) -> ImportReview:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await recovery.preview_series(session, job_id, series_id, key, body)
+    except ValidationError as exc:
+        raise review.conflict() from exc
+
+
+@router.post("/{job_id}/follow-up/series/{series_id}/confirm", openapi_extra=decide.schema)
+async def confirm_import_follow_up_series(
+    job_id: RecordId,
+    series_id: RecordId,
+    session: DbSession,
+    body: ConfirmFollowUpSeries,
+    key: Reviewer,
+    response: Response,
+) -> SeriesRecord:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = await recovery.confirm_series(session, job_id, series_id, key, body)
+        await session.commit()
+    except (ValidationError, IntegrityError) as exc:
+        await session.rollback()
+        raise review.conflict() from exc
+    logger.info(
+        "import_api_follow_up_series_confirmed",
+        job_id=job_id,
+        series_id=series_id,
+        library_series_id=body.library_series_id,
+        actor=key.user_id,
+    )
+    return result
 
 
 @router.post("/{job_id}/execute/preview", openapi_extra=publish.schema)

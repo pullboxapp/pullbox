@@ -246,7 +246,7 @@ class ReviewRequest(Input):
         return self
 
 
-class ConfirmReview(ReviewRequest):
+class ImportApproval(Input):
     confirmation: str = Field(min_length=1, max_length=1024)
     confirm: StrictBool
 
@@ -255,6 +255,18 @@ class ConfirmReview(ReviewRequest):
         if not self.confirm:
             raise ValueError("Explicit approval required")
         return self
+
+
+class ConfirmReview(ReviewRequest, ImportApproval):
+    pass
+
+
+class FollowUpSeriesRequest(Input):
+    library_series_id: int = Field(strict=True, ge=1, le=2**31 - 1)
+
+
+class ConfirmFollowUpSeries(FollowUpSeriesRequest, ImportApproval):
+    pass
 
 
 class ImportReview(BaseModel):

@@ -165,7 +165,8 @@ async def preview(
 async def _review(
     session: AsyncSession, job_id: int, key: ApiPrincipal, request: ReviewRequest
 ) -> tuple[ImportReview, dict[str, Any] | None]:
-    lock = isinstance(request, ConfirmReview)
+    confirmation = request.confirmation if isinstance(request, ConfirmReview) else None
+    lock = confirmation is not None
     job = await review_job(session, job_id, lock=lock)
     review = ImportReview(
         job_id=job_id,
@@ -192,17 +193,28 @@ async def _review(
             except ValidationError as exc:
                 raise conflict() from exc
             proof.append(revision(scope))
+    bind_review(key, review, proof, confirmation)
+    return review, scope
+
+
+def bind_review(
+    key: ApiPrincipal,
+    review: ImportReview,
+    proof: list[str],
+    confirmation: str | None,
+    *,
+    salt: str = "api-v2-import-review",
+) -> None:
     signature = revision(key.user_id, key.key_id, review.model_dump(mode="json"), proof)
-    signer = URLSafeTimedSerializer(get_application_secret(), salt="api-v2-import-review")
-    if isinstance(request, ConfirmReview):
+    signer = URLSafeTimedSerializer(get_application_secret(), salt=salt)
+    if confirmation is not None:
         try:
-            if signer.loads(request.confirmation, max_age=600) != signature:
+            if signer.loads(confirmation, max_age=600) != signature:
                 raise conflict()
         except BadData as exc:
             raise conflict() from exc
     else:
         review.confirmation = signer.dumps(signature)
-    return review, scope
 
 
 async def _dismiss_file(session: AsyncSession, job: Job, file_id: int) -> None:

@@ -1,4 +1,8 @@
-"""Read-only recovery choices for completed folder imports, never Review approvals."""
+"""Recovery candidates and reviewed series choices for completed folder imports."""
+
+import hashlib
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +19,16 @@ from pullbox.models.import_job import (
     ImportSourceType,
 )
 from pullbox.models.series import Series
+from pullbox.schemas.api_imports import (
+    ConfirmFollowUpSeries,
+    FollowUpSeriesRequest,
+    ImportReview,
+    SeriesRecord,
+)
+from pullbox.services import api_import_matches as matches
+from pullbox.services import api_import_review as review
 from pullbox.services import api_imports as workspace
+from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_deferred_recovery import protected_file
 from pullbox.services.import_library_selection import (
     has_compiled_series_choice,
@@ -44,8 +57,10 @@ def _unverified() -> PullboxError:
     )
 
 
-async def _group(session: AsyncSession, job: ImportJob, series_id: int) -> ImportedSeries:
-    group = await session.get(ImportedSeries, series_id)
+async def _group(
+    session: AsyncSession, job: ImportJob, series_id: int, *, lock: bool = False
+) -> ImportedSeries:
+    group = await session.get(ImportedSeries, series_id, with_for_update=lock)
     if not group or group.import_job_id != job.id:
         raise NotFoundError("ImportedSeries", series_id)
     snapshot = job.progress_snapshot or {}
@@ -161,24 +176,110 @@ async def series_context(
     owner = await _verified_owner(session, group)
     if group.status == ImportSeriesStatus.DUPLICATE and owner is None:
         raise _unavailable()
-    # No approval scope is needed. Stream member checks without building a signed manifest.
-    files = await session.stream_scalars(
-        select(ImportedFile)
-        .where(ImportedFile.import_series_id == group.id)
-        .execution_options(yield_per=100)
-    )
-    pending = False
+    await _members(session, group, lock=False, capture=False)
+    return group, owner
+
+
+async def _members(
+    session: AsyncSession, group: ImportedSeries, *, lock: bool, capture: bool
+) -> tuple[int, str]:
+    query = select(ImportedFile).where(ImportedFile.import_series_id == group.id)
+    if capture:
+        query = query.order_by(ImportedFile.id)
+    if lock:
+        query = query.with_for_update()
+    files = await session.stream_scalars(query.execution_options(yield_per=100))
+    pending = 0
+    digest = hashlib.sha256()
     try:
         async for file in files:
-            if file.status == ImportedFileStatus.SKIPPED and file.import_job_id == job.id:
+            # Skipped siblings are part of the reviewed group but never affected by the choice.
+            if capture:
+                digest.update(review.row_digest(file).encode())
+            if (
+                file.status == ImportedFileStatus.SKIPPED
+                and file.import_job_id == group.import_job_id
+            ):
                 continue
             _check_file(file, group)
-            pending = True
+            pending += 1
     finally:
         await files.close()
     if not pending:
         raise _unavailable()
-    return group, owner
+    return pending, digest.hexdigest()
+
+
+async def _series_review(
+    session: AsyncSession,
+    job_id: int,
+    series_id: int,
+    key: ApiPrincipal,
+    request: FollowUpSeriesRequest,
+    *,
+    confirmation: str | None,
+) -> tuple[ImportReview, dict[str, Any], ImportJob, ImportedSeries]:
+    lock = confirmation is not None
+    job = await review.review_job(session, job_id, lock=lock)
+    group = await _group(session, job, series_id, lock=lock)
+    if (
+        group.status != ImportSeriesStatus.NO_MATCH
+        or group.series_id is not None
+        or group.selected_for_import
+        or "manual_library_series" in group.diagnostics
+    ):
+        raise _unavailable()
+    owner = await _verified_owner(session, group)
+    if owner is not None and request.library_series_id != owner:
+        raise _unverified()
+    count, members = await _members(session, group, lock=lock, capture=True)
+    decision = ImportReview(
+        job_id=job.id,
+        action="match_series",
+        series=(await workspace.series_records(session, job, [group]))[0],
+        effect="Save this series for Follow-up only. Review issues and recover files separately.",
+        selected=None,
+        affected_files=count,
+        confirmation="",
+    )
+    scope = await matches.prepare_series(
+        session, job, request.library_series_id, decision, key.user_id, lock=lock, follow_up=True
+    )
+    review.bind_review(
+        key,
+        decision,
+        [review.row_digest(job), review.row_digest(group), members, review.revision(scope)],
+        confirmation,
+        salt="api-v2-import-follow-up-series",
+    )
+    return decision, scope, job, group
+
+
+async def preview_series(
+    session: AsyncSession,
+    job_id: int,
+    series_id: int,
+    key: ApiPrincipal,
+    request: FollowUpSeriesRequest,
+) -> ImportReview:
+    decision, *_ = await _series_review(session, job_id, series_id, key, request, confirmation=None)
+    return decision
+
+
+async def confirm_series(
+    session: AsyncSession,
+    job_id: int,
+    series_id: int,
+    key: ApiPrincipal,
+    request: ConfirmFollowUpSeries,
+) -> SeriesRecord:
+    decision, scope, job, group = await _series_review(
+        session, job_id, series_id, key, request, confirmation=request.confirmation
+    )
+    await matches.apply(session, decision, scope, key.user_id, follow_up=True)
+    job.updated_at = datetime.now(UTC)
+    await session.flush()
+    return (await workspace.series_records(session, job, [group]))[0]
 
 
 async def file_context(
