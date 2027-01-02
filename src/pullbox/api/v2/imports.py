@@ -1,4 +1,4 @@
-"""API v2 import review decisions, never import execution."""
+"""API v2 import selection and separately approved execution."""
 
 from typing import Annotated
 
@@ -9,12 +9,23 @@ from sqlalchemy.exc import IntegrityError
 from pullbox.api.deps import DbSession
 from pullbox.api.v2.access import Require
 from pullbox.api.v2.catalog import RecordId
+from pullbox.api.v2.contracts import Input
+from pullbox.api.v2.metadata_workflows import Publisher, publish
 from pullbox.core.api_keys import ApiScope
-from pullbox.core.exceptions import ValidationError
-from pullbox.schemas.api_imports import ConfirmReview, ImportRecord, ImportReview, ReviewRequest
+from pullbox.core.exceptions import ConfigurationError, ValidationError
+from pullbox.schemas.api_imports import (
+    ConfirmExecution,
+    ConfirmReview,
+    ImportExecution,
+    ImportRecord,
+    ImportReview,
+    ReviewRequest,
+)
+from pullbox.services import api_import_execution as execution
 from pullbox.services import api_import_review as review
 from pullbox.services.api_imports import job_records, require_job
 from pullbox.services.auth_service import ApiPrincipal
+from pullbox.tasks import import_task
 
 router = APIRouter(prefix="/imports")
 decide = Require(ApiScope.READ, ApiScope.LIBRARY)
@@ -56,3 +67,37 @@ async def confirm_import_review(
         actor=key.user_id,
     )
     return (await job_records(session, [await require_job(session, job_id)]))[0]
+
+
+@router.post("/{job_id}/execute/preview", openapi_extra=publish.schema)
+async def preview_import_execution(
+    job_id: RecordId, session: DbSession, body: Input, key: Publisher, response: Response
+) -> ImportExecution:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await execution.review_execution(session, job_id, key)
+    except (ConfigurationError, ValidationError, OSError, ValueError) as exc:
+        raise review.conflict() from exc
+
+
+@router.post("/{job_id}/execute/confirm", openapi_extra=publish.schema, status_code=202)
+async def confirm_import_execution(
+    job_id: RecordId, session: DbSession, body: ConfirmExecution, key: Publisher
+) -> ImportRecord:
+    try:
+        plan = await execution.review_execution(session, job_id, key, body)
+        result = (await job_records(session, [await require_job(session, job_id)]))[0]
+        await session.commit()
+    except (ConfigurationError, ValidationError, IntegrityError, OSError, ValueError) as exc:
+        await session.rollback()
+        logger.info("import_api_execution_blocked", job_id=job_id, reason=type(exc).__name__)
+        raise review.conflict() from exc
+    logger.info(
+        "import_api_execution_confirmed",
+        job_id=job_id,
+        actor=key.user_id,
+        file_count=len(plan.file_ids),
+        handling=plan.handling,
+    )
+    import_task.trigger_import_execute(job_id)
+    return result

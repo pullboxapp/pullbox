@@ -1,7 +1,7 @@
 """Public import workspace data. No paths, source signatures or raw worker diagnostics."""
 
 from datetime import datetime
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field, StrictBool, model_validator
 
@@ -156,3 +156,40 @@ class ImportReview(BaseModel):
     file: FileRecord | None = None
     arc: ArcRecord | None = None
     confirmation: str
+
+
+class ImportExecution(BaseModel):
+    job_id: int
+    handling: ImportFileHandlingMode
+    target_library_root_id: int | None
+    source_preserved: bool
+    series_ids: list[int]
+    file_ids: list[int]
+    source_bytes: int
+    conversion: bool
+    xml: bool
+    search_on_add: bool
+    requires_acquisition_confirmation: bool
+    confirmation: str
+
+
+class ConfirmExecution(Input):
+    confirmation: str = Field(min_length=1, max_length=1024)
+    file_ids: list[Annotated[int, Field(strict=True, ge=1, le=2**31 - 1)]] = Field(
+        min_length=1, max_length=10000
+    )
+    confirm: StrictBool
+    confirm_files: StrictBool
+    confirm_conversion: StrictBool = False
+    confirm_xml: StrictBool = False
+    confirm_acquisition: StrictBool = False
+
+    @model_validator(mode="after")
+    def approved(self) -> Self:
+        if (
+            not self.confirm
+            or not self.confirm_files
+            or len(set(self.file_ids)) != len(self.file_ids)
+        ):
+            raise ValueError("Approve execution and each selected file exactly once")
+        return self

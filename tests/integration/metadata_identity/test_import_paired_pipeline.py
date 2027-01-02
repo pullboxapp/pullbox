@@ -153,7 +153,7 @@ async def test_duplicate_selection_deduplicates_ids_without_comparing_json(ident
         )
 
 
-async def run_pipeline_import(
+async def stage_pipeline_import(
     factory,
     tmp_path,
     monkeypatch,
@@ -162,10 +162,9 @@ async def run_pipeline_import(
     in_place=False,
     source_format="cbz",
     size_approval=False,
-    changed_source=False,
     legacy_pair=False,
 ):
-    """Scan, confirm and import the same archives for service and browser qualification."""
+    """Stage disposable archives through a real scan for service, API and browser tests."""
     source_root = tmp_path / "source"
     source_folder = source_root / "Example (2024) [123]"
     source_folder.mkdir(parents=True)
@@ -326,6 +325,31 @@ async def run_pipeline_import(
         await session.commit()
         await service.start_scan(session, job_id)
         await session.commit()
+    return job_id, originals, destination, service, provider
+
+
+async def run_pipeline_import(
+    factory,
+    tmp_path,
+    monkeypatch,
+    *,
+    source_type,
+    in_place=False,
+    source_format="cbz",
+    size_approval=False,
+    changed_source=False,
+    legacy_pair=False,
+):
+    job_id, originals, destination, service, provider = await stage_pipeline_import(
+        factory,
+        tmp_path,
+        monkeypatch,
+        source_type=source_type,
+        in_place=in_place,
+        source_format=source_format,
+        size_approval=size_approval,
+        legacy_pair=legacy_pair,
+    )
     async with factory() as session:
         job = await session.get(ImportJob, job_id)
         assert job.status is ImportJobStatus.REVIEW

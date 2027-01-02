@@ -799,6 +799,54 @@ Review never starts a scan or import, changes a match to another issue, writes
 comic files, retries metadata, approves a safety exception, deletes history
 or runs rollback.
 
+## Executing a reviewed import
+
+Only use these POSTs for an existing collection job in `review`. Both require
+`read`, `metadata:write` and `library:write`. If monitoring or Search on add
+is enabled for this job, both also require `acquisition:write`.
+
+1. Save selections using Import review. POST `{}` to
+   `/imports/{job_id}/execute/preview`. Pullbox checks the selected source
+   files against their scan signatures without copying or rewriting them.
+2. Check `series_ids` and `file_ids` against the staged series and file lists.
+   The preview includes the handling mode, managed root ID when applicable,
+   source bytes and approval flags. Managed copies preserve originals.
+   In-place imports register references without conversion or XML updates.
+3. Within ten minutes, POST to `/imports/{job_id}/execute/confirm` with the
+   same key, token and exact list of staged file IDs (1 to 10,000, no
+   duplicates). For example, to copy two files with conversion and XML
+   updates but without acquisition:
+
+```json
+{
+  "confirmation": "<preview token>",
+  "file_ids": [42, 43],
+  "confirm": true,
+  "confirm_files": true,
+  "confirm_conversion": true,
+  "confirm_xml": true,
+  "confirm_acquisition": false
+}
+```
+
+The last three flags must match `conversion`, `xml` and
+`requires_acquisition_confirmation` respectively. They approve effects, not
+settings overrides. XML updates may also need CBZ conversion. Approve both
+when indicated, even if some files are already CBZ. Check `search_on_add`
+before approving acquisition. Normal import catalog and metadata work can
+contact providers after confirmation.
+
+HTTP 202 returns the queued job, not a completed import. Poll
+`GET /imports/{job_id}` for progress, including after a lost response.
+Do not automatically resubmit. HTTP 409 means to review the job, sources,
+matches, destination and settings before previewing again. HTTP 422 means
+the request or approvals are invalid.
+
+Execution cannot start a scan, change the destination, replace an owned
+issue, override safety checks, adopt existing library files, repair nested
+archives, activate a future layout, import Story Arcs, delete or roll back.
+Use Pullbox for these separate decisions.
+
 ## Library and Manual Matching
 
 These GETs require `read`. They read the database, not the filesystem.

@@ -15,6 +15,7 @@ from pullbox.models.import_job import ImportedFile as File
 from pullbox.models.import_job import ImportedFileStatus, ImportJobLog, ImportSeriesStatus
 from pullbox.models.import_job import ImportedSeries as Group
 from pullbox.models.import_job import ImportJob as Job
+from pullbox.models.library import LibraryRoot
 from pullbox.models.story_arc_import import ImportedStoryArc as Arc
 from pullbox.models.story_arc_import import ImportedStoryArcEntry as Entry
 from pullbox.schemas.api_imports import ConfirmReview, ImportReview, ReviewAction, ReviewRequest
@@ -43,15 +44,22 @@ def conflict() -> PullboxError:
     )
 
 
-def _revision(*values: object) -> str:
+def revision(*values: object) -> str:
     return hashlib.sha256(
         json.dumps(values, sort_keys=True, default=str, separators=(",", ":")).encode()
     ).hexdigest()
 
 
-def _row(row: Job | Group | File | Arc | Entry) -> str:
+def row_digest(row: Job | Group | File | Arc | Entry | LibraryRoot) -> str:
     # Keep source identity and diagnostics inside the digest, never in the public token.
-    return _revision({c.name: getattr(row, c.name) for c in row.__table__.columns})
+    return revision({c.name: getattr(row, c.name) for c in row.__table__.columns})
+
+
+async def review_job(session: AsyncSession, job_id: int, *, lock: bool) -> Job:
+    if lock:
+        # Also take a writer lock on SQLite, where SELECT FOR UPDATE is ignored.
+        await session.execute(update(Job).where(Job.id == job_id).values(updated_at=Job.updated_at))
+    return await workspace.require_job(session, job_id)
 
 
 async def _group_review(
@@ -70,7 +78,7 @@ async def _group_review(
         raise conflict()
     record = (await workspace.series_records(session, job, [group]))[0]
     review.series = record
-    proof = [_row(group)]
+    proof = [row_digest(group)]
     files = select(File).where(File.import_series_id == group.id).order_by(File.id)
     if request.file_id:
         files = files.where(File.id == request.file_id)
@@ -89,7 +97,7 @@ async def _group_review(
             raise conflict()
         review.file = item
         review.affected_files = 1
-        return [*proof, _row(file)]
+        return [*proof, row_digest(file)]
     if request.action not in record.actions:
         raise conflict()
     if request.action == "select_series" and request.selected == record.selected:
@@ -101,7 +109,7 @@ async def _group_review(
         async for member in rows:
             if member.import_job_id != job.id:
                 raise conflict()
-            digest.update(_row(member).encode())
+            digest.update(row_digest(member).encode())
             if request.action == "select_series":
                 review.affected_files += int(workspace.chosen(member, group))
             elif (
@@ -136,17 +144,14 @@ async def _arc_review(
     if request.action not in record.actions or record.selected == request.selected or not chapters:
         raise conflict()
     review.arc = record
-    return [_row(arc), *(_row(chapter) for chapter in chapters)]
+    return [row_digest(arc), *(row_digest(chapter) for chapter in chapters)]
 
 
 async def preview(
     session: AsyncSession, job_id: int, key: ApiPrincipal, request: ReviewRequest
 ) -> ImportReview:
     lock = isinstance(request, ConfirmReview)
-    if lock:
-        # Also take a writer lock on SQLite, where SELECT FOR UPDATE is ignored.
-        await session.execute(update(Job).where(Job.id == job_id).values(updated_at=Job.updated_at))
-    job = await workspace.require_job(session, job_id)
+    job = await review_job(session, job_id, lock=lock)
     review = ImportReview(
         job_id=job_id,
         action=request.action,
@@ -155,7 +160,7 @@ async def preview(
         affected_files=0,
         confirmation="",
     )
-    proof = [_row(job)]
+    proof = [row_digest(job)]
     if request.action in ("archive", "restore"):
         summary = (await workspace.job_records(session, [job]))[0]
         if request.action not in summary.actions:
@@ -165,7 +170,7 @@ async def preview(
         proof.extend(await _arc_review(session, job, request, review, lock))
     else:
         proof.extend(await _group_review(session, job, request, review, lock))
-    signature = _revision(key.user_id, key.key_id, review.model_dump(mode="json"), proof)
+    signature = revision(key.user_id, key.key_id, review.model_dump(mode="json"), proof)
     signer = URLSafeTimedSerializer(get_application_secret(), salt="api-v2-import-review")
     if isinstance(request, ConfirmReview):
         try:

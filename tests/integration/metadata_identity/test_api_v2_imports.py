@@ -35,12 +35,15 @@ async def api(sec_db, sec_user, unauthenticated_client):
     keys = {}
     read = ApiScope.READ
     write = ApiScope.LIBRARY
+    execution = [read, write, ApiScope.METADATA]
     async with sec_db.begin() as s:
         for name, scopes in (
             ("read", [read]),
             ("write", [write]),
             ("both", [read, write]),
             ("other", [read, write]),
+            ("execution", execution),
+            ("acquire", [*execution, ApiScope.ACQUISITION]),
         ):
             raw, _ = await AuthService.generate_api_key(s, sec_user.id, name, scopes=scopes)
             keys[name] = {"X-API-Key": raw}
