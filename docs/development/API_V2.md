@@ -90,7 +90,7 @@ LOCG listing IDs are strings, separate from numeric Pullbox IDs. A series
 match alone does not establish issue ownership. Later printings and
 variant-only listings are not marked owned based on the original issue.
 
-## Pull List monitoring and Watches
+## Monitoring and Watches
 
 These changes affect the whole library. `GET /whats-new/watches` requires
 `read` and lists active Watches (`watching` and `needs_confirmation`),
@@ -98,26 +98,51 @@ including those whose release is no longer cached. Use `limit` (default 50,
 maximum 200) and `offset`. Watch routes return 404 when What's New actions
 are disabled.
 
-All six POSTs require **all three** scopes: `read`, `library:write` and
+All monitoring and Watch POSTs require **all three** scopes: `read`, `library:write` and
 `acquisition:write`. Append `/preview` to the path below and review the
 response. To proceed, POST to the same path with `/confirm` instead,
 repeating the original input and adding the returned `confirmation` string
-and `"confirm": true`. Resume and Watch also require a separate
-`"confirm_acquisition": true`. Omit that flag for Pause and Cancel Watch.
+and `"confirm": true`. Resuming a series, marking an issue Wanted, enabling
+an arc or creating a Watch also requires `"confirm_acquisition": true`.
+Omit that flag for Pause, Skip and Cancel Watch.
 
 | Path before suffix | Preview body |
 | --- | --- |
 | `/pull-list/{series_id}/monitoring` | `{"monitored": false}` to pause or `{"monitored": true}` to resume |
+| `/issues/{issue_id}/monitoring` | `{"status":"wanted"}` or `{"status":"skipped"}` |
+| `/story-arcs/{arc_id}/monitoring` | `{"monitored":true}` to enable or `{"monitored":false}` to pause |
 | `/whats-new/watches` | `{"window":"upcoming","locg_issue_id":"1514020","locg_series_id":"180901","library_root_id":1}` |
 | `/whats-new/watches/{watch_id}/cancel` | `{}` |
 
-Monitoring previews distinguish status changes from already Wanted issues
+**Pull List** previews distinguish status changes from already Wanted issues
 that become eligible again. They show counts eligible now, waiting for
 release or review, and also monitored by Story Arcs. Pause and Resume
 preserve manual skips, registered files, active transfers and independent
 Story Arc monitoring. Resume can trigger searches after commit.
 
-Watch uses the latest fresh `current` or `upcoming` feed, not a historical
+**Issue:** A manual Skip suppresses automatic search across the library,
+including monitored arcs. An automatic Skip from a paused series does not.
+Compare `current_manual_skip` with `manual_skip` even when both statuses
+say `skipped`. Wanted clears a manual Skip without resuming the series.
+Automatic search still requires a monitored parent or a resolved chapter
+in a monitored active arc, an open release window and no pending review.
+An issue with a registered file, active acquisition or inconsistent
+ownership or transfer status cannot be changed here.
+
+**Story Arc:** Only an active arc can change monitoring. Review the
+membership and resolved counts, manual skips and waits. `eligible_before`
+and `eligible_after` are counts of distinct resolved issues eligible for
+automatic search, not queued downloads. They include demand from monitored
+parent series and other arcs. On an issue preview those fields are booleans.
+Confirmation rechecks the arc revision, membership and issue evidence.
+Monitoring does not change chapter order, skipped chapters, issue status,
+parent series or file synchronization settings. Scheduled discovery may
+later update monitored provider arcs.
+
+Neither issue nor arc confirmation starts an immediate search, cancels
+transfers or writes files.
+
+**Watch** uses the latest fresh `current` or `upcoming` feed, not a historical
 week. Use the primary release and parent IDs from `/whats-new` and an
 explicit writable managed destination from `/library/roots`. The preview
 shows the series, Store date and destination. Watch saves intent, not an

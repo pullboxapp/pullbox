@@ -13,9 +13,15 @@ from pullbox.config import get_settings
 from pullbox.core.api_keys import ApiScope
 from pullbox.models.series_interest import SeriesInterest
 from pullbox.schemas.api_monitoring import (
+    ArcMonitoringPreview,
+    ArcMonitoringResult,
     CancelWatchPreview,
+    ConfirmIssueIntent,
     ConfirmMonitoring,
     ConfirmWatch,
+    IssueIntent,
+    IssueIntentPreview,
+    IssueIntentResult,
     MonitoringApproval,
     MonitoringPreview,
     MonitoringRequest,
@@ -25,6 +31,7 @@ from pullbox.schemas.api_monitoring import (
     WatchRequest,
 )
 from pullbox.schemas.pagination import PaginatedResponse
+from pullbox.services import api_detail_monitoring as details
 from pullbox.services import api_monitoring as actions
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.series_interest import ACTIVE_STATES
@@ -59,6 +66,38 @@ async def confirm_monitoring(
 ) -> MonitoringResult:
     """Resume can trigger searches and needs separate acquisition approval."""
     return await actions.apply_monitoring(session, key, series_id, body)
+
+
+@router.post("/issues/{issue_id}/monitoring/preview", openapi_extra=decide.schema)
+async def preview_issue_monitoring(
+    session: DbSession, issue_id: RecordId, body: IssueIntent, key: Reviewer
+) -> IssueIntentPreview:
+    """Show the effect of a library-wide manual Skip or Wanted decision."""
+    return await details.preview_issue(session, key, issue_id, body)
+
+
+@router.post("/issues/{issue_id}/monitoring/confirm", openapi_extra=decide.schema)
+async def confirm_issue_monitoring(
+    session: DbSession, issue_id: RecordId, body: ConfirmIssueIntent, key: Reviewer
+) -> IssueIntentResult:
+    """Set only issue intent. Wanted requires acquisition approval but starts no search."""
+    return await details.apply_issue(session, key, issue_id, body)
+
+
+@router.post("/story-arcs/{arc_id}/monitoring/preview", openapi_extra=decide.schema)
+async def preview_arc_monitoring(
+    session: DbSession, arc_id: RecordId, body: MonitoringRequest, key: Reviewer
+) -> ArcMonitoringPreview:
+    """Review automatic search eligibility including other monitored arcs and series."""
+    return await details.preview_arc(session, key, arc_id, body.monitored)
+
+
+@router.post("/story-arcs/{arc_id}/monitoring/confirm", openapi_extra=decide.schema)
+async def confirm_arc_monitoring(
+    session: DbSession, arc_id: RecordId, body: ConfirmMonitoring, key: Reviewer
+) -> ArcMonitoringResult:
+    """Change monitoring only, without changing chapters, parent series or storage."""
+    return await details.apply_arc(session, key, arc_id, body)
 
 
 @watches.get("", openapi_extra=read.schema)

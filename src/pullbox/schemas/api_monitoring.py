@@ -54,6 +54,62 @@ class MonitoringPreview(MonitoringResult):
     confirmation: str
 
 
+class IssueIntent(Input):
+    status: Literal["wanted", "skipped"]
+
+
+class ConfirmIssueIntent(IssueIntent, MonitoringApproval):
+    confirm_acquisition: StrictBool = False
+
+    @model_validator(mode="after")
+    def approve_wanted(self) -> Self:
+        if self.confirm_acquisition != (self.status == "wanted"):
+            raise ValueError("Confirm acquisition only when marking an issue Wanted.")
+        return self
+
+
+class IssueIntentResult(BaseModel):
+    issue_id: int
+    status: Literal["wanted", "skipped"]
+    manual_skip: bool
+
+
+class IssueIntentPreview(IssueIntentResult):
+    series_id: int
+    series_title: str
+    number: str
+    title: str | None
+    current_status: str
+    current_manual_skip: bool
+    series_monitored: bool
+    monitored_arcs: int
+    waiting_review: bool
+    waiting_release: bool
+    eligible_before: bool
+    eligible_after: bool
+    requires_acquisition_confirmation: bool
+    confirmation: str
+
+
+class ArcMonitoringResult(BaseModel):
+    arc_id: int
+    monitored: bool
+    revision: int
+
+
+class ArcMonitoringPreview(ArcMonitoringResult):
+    title: str
+    membership_count: int
+    resolved_count: int
+    manual_skips: int
+    waiting_review: int
+    waiting_release: int
+    eligible_before: int
+    eligible_after: int
+    requires_acquisition_confirmation: bool
+    confirmation: str
+
+
 class WatchRequest(Input):
     window: Literal["current", "upcoming"]
     locg_issue_id: ReleaseId

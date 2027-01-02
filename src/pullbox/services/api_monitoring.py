@@ -62,7 +62,7 @@ def _signer(key: ApiPrincipal, purpose: str) -> URLSafeTimedSerializer:
     )
 
 
-async def _reserve_writer(db: AsyncSession) -> None:
+async def reserve_writer(db: AsyncSession) -> None:
     # SQLite ignores FOR UPDATE. Reserve the writer before re-reading the reviewed rows.
     if db.get_bind().dialect.name == "sqlite":
         await db.execute(update(Series).where(false()).values(monitored=Series.monitored))
@@ -77,7 +77,7 @@ async def _plan(
 ) -> MonitoringPlan:
     version = select(Series.updated_at).where(Series.id == series_id)
     if confirmation is not None:
-        await _reserve_writer(db)
+        await reserve_writer(db)
         version = version.with_for_update()
     revision = await db.scalar(version)
     if revision is None:
@@ -174,7 +174,13 @@ def _watch_proof(
             updated=row.updated_at,
             resolved=row.resolved_series_id,
         )
-    # Only the digest is sent to the client, never paths or cached provider data.
+    return monitoring_proof(key, action, confirmation, **evidence)
+
+
+def monitoring_proof(
+    key: ApiPrincipal, action: str, confirmation: str | None, **evidence: object
+) -> str:
+    """Only the digest is sent to the client, never paths or cached provider data."""
     digest = cache_fingerprint(evidence)
     signer = _signer(key, action)
     if confirmation is not None:
@@ -190,7 +196,7 @@ async def _watch_plan(
     db: AsyncSession, key: ApiPrincipal, body: WatchRequest, confirmation: str | None = None
 ) -> tuple[WatchPreview, WhatsNewWatchRequest]:
     if confirmation is not None:
-        await _reserve_writer(db)
+        await reserve_writer(db)
     cache = WhatsNewCacheService()
     current = await cache.get_latest_current_week(db)
     upcoming = await cache.get_upcoming(db)
@@ -290,7 +296,7 @@ async def review_cancel(
     db: AsyncSession, key: ApiPrincipal, watch_id: int, confirmation: str | None = None
 ) -> CancelWatchPreview:
     if confirmation is not None:
-        await _reserve_writer(db)
+        await reserve_writer(db)
     row = await db.get(SeriesInterest, watch_id, with_for_update=True, populate_existing=True)
     if not row or row.state not in series_interest.ACTIVE_STATES:
         raise _changed()
