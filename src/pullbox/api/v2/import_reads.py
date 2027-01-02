@@ -49,6 +49,7 @@ from pullbox.services.import_history_scope import (
     follow_up_job_filter,
     history_filters,
     misplaced_file_filter,
+    pending_issue_choice,
 )
 from pullbox.services.import_library_selection import library_series_query
 from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
@@ -179,7 +180,7 @@ async def import_series(
                 .where(
                     File.import_job_id == job_id,
                     File.import_series_id == Group.id,
-                    File.status == ImportedFileStatus.NO_MATCH,
+                    or_(File.status == ImportedFileStatus.NO_MATCH, pending_issue_choice()),
                 )
                 .exists(),
             )
@@ -267,6 +268,7 @@ async def import_files(
         query = query.where(
             or_(
                 File.status.in_(FOLLOW_UP_FILE_STATUSES),
+                pending_issue_choice(),
                 failed_metadata_write_filter(),
                 misplaced_file_filter(),
             )

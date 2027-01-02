@@ -26,7 +26,7 @@ from pullbox.services import api_import_controls as controls
 from pullbox.services import api_imports as workspace
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_event_logging import IMPORT_ROOT_SUMMARY_EVENTS
-from pullbox.services.import_history_scope import FOLLOW_UP_FILE_STATUSES
+from pullbox.services.import_history_scope import FOLLOW_UP_FILE_STATUSES, pending_issue_choice
 from pullbox.services.import_workflow_state import ACTIVE_IMPORT_JOB_STATUSES
 
 LEVELS = ("debug", "info", "warning", "error")
@@ -62,6 +62,7 @@ _EVENTS = IMPORT_ROOT_SUMMARY_EVENTS | {
     "import_file_dismissed",
     "import_library_series_matched",
     "import_follow_up_series_matched",
+    "import_follow_up_issue_matched",
     "import_library_issue_matched",
     "import_orphan_dismissed",
     "import_matching_completed",
@@ -335,7 +336,7 @@ async def _registration(session: AsyncSession, file: ImportedFile) -> Registrati
 async def outcome(session: AsyncSession, job: ImportJob, file_id: int) -> FileOutcome:
     row = (
         await session.execute(
-            select(ImportedFile, ImportedSeries)
+            select(ImportedFile, ImportedSeries, pending_issue_choice())
             .join(ImportedSeries, ImportedFile.import_series_id == ImportedSeries.id)
             .where(
                 ImportedFile.id == file_id,
@@ -346,12 +347,14 @@ async def outcome(session: AsyncSession, job: ImportJob, file_id: int) -> FileOu
     ).first()
     if not row:
         raise NotFoundError("Import file", file_id)
-    file, group = row
+    file, group, pending = row
     record = (await workspace.file_records(session, job, [file], [group]))[0]
     reasons = []
     if record.follow_up:
         if record.status in FOLLOW_UP_FILE_STATUSES:
             reasons.append(record.status.value)
+        if pending:
+            reasons.append("recovery_pending")
         if record.metadata_write_failed:
             reasons.append("metadata_write")
         if record.misplaced_source:

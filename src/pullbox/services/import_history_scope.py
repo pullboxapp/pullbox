@@ -53,6 +53,17 @@ _VERIFIED_CROSS_FOLDER_METHODS = (
 )
 
 
+def pending_issue_choice() -> ColumnElement[bool]:
+    """Only a separately staged Follow-up choice, not ordinary unselected matches."""
+    return and_(
+        ImportedFile.status == ImportedFileStatus.MATCHED,
+        ImportedFile.include_in_import.is_(False),
+        ImportedFile.matched_issue_id.is_not(None),
+        ImportedFile.library_file_id.is_(None),
+        ImportedFile.diagnostics["follow_up_issue_choice"].as_boolean().is_(True),
+    )
+
+
 def misplaced_file_filter() -> ColumnElement[bool]:
     misplaced = ImportedFile.diagnostics["mylar3_cross_folder_reconciliation"]
     cleanup = ImportedFile.diagnostics["misplaced_source_cleanup"]
@@ -89,7 +100,7 @@ def follow_up_job_filter() -> ColumnElement[bool]:
         select(ImportedFile.id)
         .where(
             ImportedFile.import_job_id == ImportJob.id,
-            ImportedFile.status.in_(FOLLOW_UP_FILE_STATUSES),
+            or_(ImportedFile.status.in_(FOLLOW_UP_FILE_STATUSES), pending_issue_choice()),
         )
         .exists()
     )

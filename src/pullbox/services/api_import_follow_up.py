@@ -1,4 +1,4 @@
-"""Recovery candidates and reviewed series choices for completed folder imports."""
+"""Recovery candidates and separately reviewed choices for completed folder imports."""
 
 import hashlib
 from datetime import UTC, datetime
@@ -18,9 +18,13 @@ from pullbox.models.import_job import (
     ImportSeriesStatus,
     ImportSourceType,
 )
+from pullbox.models.issue import Issue
 from pullbox.models.series import Series
 from pullbox.schemas.api_imports import (
+    ConfirmFollowUpIssue,
     ConfirmFollowUpSeries,
+    FileRecord,
+    FollowUpIssueRequest,
     FollowUpSeriesRequest,
     ImportReview,
     SeriesRecord,
@@ -35,7 +39,7 @@ from pullbox.services.import_library_selection import (
     library_series_identity,
     native_follow_up_target,
 )
-from pullbox.services.import_native_issue_choices import native_review_context
+from pullbox.services.import_native_issue_choices import native_issue_query, native_review_context
 from pullbox.services.import_retry_helpers import require_retained_import_destination
 from pullbox.services.import_terminal_recovery import allows_terminal_import_recovery
 from pullbox.services.import_workflow_state import deferred_recovery_scope
@@ -283,13 +287,13 @@ async def confirm_series(
 
 
 async def file_context(
-    session: AsyncSession, job_id: int, file_id: int
+    session: AsyncSession, job_id: int, file_id: int, *, lock: bool = False
 ) -> tuple[ImportedSeries, ImportedFile, Series, IdentityNamespace, bool]:
-    job = await workspace.require_job(session, job_id)
-    file = await session.get(ImportedFile, file_id)
+    job = await review.review_job(session, job_id, lock=lock)
+    file = await session.get(ImportedFile, file_id, with_for_update=lock)
     if not file or file.import_job_id != job.id:
         raise NotFoundError("ImportedFile", file_id)
-    group = await _group(session, job, file.import_series_id)
+    group = await _group(session, job, file.import_series_id, lock=lock)
     _check_file(file, group)
     if not group.series_id:
         raise PullboxError(
@@ -307,3 +311,74 @@ async def file_context(
         raise _unavailable() from exc
     both = bool(group.diagnostics.get("manual_library_series")) or has_compiled_series_choice(file)
     return group, file, series, namespace, both
+
+
+async def _issue_review(
+    session: AsyncSession,
+    job_id: int,
+    file_id: int,
+    key: ApiPrincipal,
+    request: FollowUpIssueRequest,
+    *,
+    confirmation: str | None,
+) -> tuple[ImportReview, dict[str, Any], ImportJob, ImportedSeries, ImportedFile]:
+    lock = confirmation is not None
+    group, file, series, namespace, both = await file_context(session, job_id, file_id, lock=lock)
+    job = await workspace.require_job(session, job_id)
+    decision = ImportReview(
+        job_id=job_id,
+        action="match_file",
+        series=(await workspace.series_records(session, job, [group]))[0],
+        file=(await workspace.file_records(session, job, [file], [group]))[0],
+        effect="Save the match. Leave the file unselected for a separate recovery review.",
+        selected=False,
+        affected_files=1,
+        confirmation="",
+    )
+    scope = await matches.prepare_issue(
+        session, job, request.library_issue_id, decision, key.user_id, lock=lock, follow_up=True
+    )
+    # An explicit ID must be in the same verified catalog as the candidate list.
+    candidates = native_issue_query(series.id, namespace, "", include_other_native=both)
+    if not await session.scalar(candidates.where(Issue.id == request.library_issue_id)):
+        raise review.conflict()
+    review.bind_review(
+        key,
+        decision,
+        [
+            review.row_digest(job),
+            review.row_digest(group),
+            review.row_digest(file),
+            review.revision(scope),
+        ],
+        confirmation,
+        salt="api-v2-import-follow-up-issue",
+    )
+    return decision, scope, job, group, file
+
+
+async def preview_issue(
+    session: AsyncSession,
+    job_id: int,
+    file_id: int,
+    key: ApiPrincipal,
+    request: FollowUpIssueRequest,
+) -> ImportReview:
+    decision, *_ = await _issue_review(session, job_id, file_id, key, request, confirmation=None)
+    return decision
+
+
+async def confirm_issue(
+    session: AsyncSession,
+    job_id: int,
+    file_id: int,
+    key: ApiPrincipal,
+    request: ConfirmFollowUpIssue,
+) -> FileRecord:
+    decision, scope, job, group, file = await _issue_review(
+        session, job_id, file_id, key, request, confirmation=request.confirmation
+    )
+    await matches.apply(session, decision, scope, key.user_id, follow_up=True)
+    job.updated_at = datetime.now(UTC)
+    await session.flush()
+    return (await workspace.file_records(session, job, [file], [group]))[0]

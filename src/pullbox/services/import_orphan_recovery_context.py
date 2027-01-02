@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import joinedload
 
 from pullbox.core.exceptions import NotFoundError, ValidationError
@@ -21,6 +21,7 @@ from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryRoot
 from pullbox.models.series import Series
 from pullbox.services.import_file_issue_signals import recovery_issue_number_text
+from pullbox.services.import_history_scope import pending_issue_choice
 from pullbox.services.import_mylar_followup import (
     has_mylar_conflict,
     needs_mylar_conflict_review,
@@ -68,7 +69,7 @@ async def load_orphan_recovery_item(
             await session.scalar(
                 select(ImportedFile.id).where(
                     ImportedFile.import_series_id == item.id,
-                    ImportedFile.status == ImportedFileStatus.NO_MATCH,
+                    or_(ImportedFile.status == ImportedFileStatus.NO_MATCH, pending_issue_choice()),
                 )
             )
         )

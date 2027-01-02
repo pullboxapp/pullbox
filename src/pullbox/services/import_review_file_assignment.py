@@ -179,6 +179,7 @@ async def apply_review_file_assignment(
     issue_cv_id: int | None,
     method: str,
     select_file: bool = True,
+    stage_follow_up: bool = False,
 ) -> ImportedFile:
     """Apply an already validated choice using the shared duplicate/counter contract."""
     job_id = job.id
@@ -228,6 +229,10 @@ async def apply_review_file_assignment(
     file.is_preferred = False
     file.error_message = None
     diagnostics = dict(file.diagnostics or {})
+    if stage_follow_up:
+        diagnostics["follow_up_issue_choice"] = True
+    else:
+        diagnostics.pop("follow_up_issue_choice", None)
     resolved_edition = edition_reason(file)
     if resolved_edition or (
         diagnostics.get("kind") == "provider_issue_target_missing"
@@ -322,9 +327,10 @@ async def apply_review_file_assignment(
             row.status = ImportSeriesStatus.SKIPPED
             row.selected_for_import = False
     await recompute_series_counters(session, job)
-    await refresh_story_arc_entries_for_import_files(
-        session, import_job_id=job_id, import_file_ids=[file.id]
-    )
+    if not stage_follow_up:
+        await refresh_story_arc_entries_for_import_files(
+            session, import_job_id=job_id, import_file_ids=[file.id]
+        )
     await session.flush()
     return file
 

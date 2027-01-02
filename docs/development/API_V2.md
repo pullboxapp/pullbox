@@ -980,6 +980,43 @@ Use the file candidate GET above to inspect possible issue matches. Choosing
 a series does not select issues, reopen the job, read or write archives,
 contact providers or schedule recovery. Review file recovery in Pullbox.
 
+### Choose a saved issue in Follow-up
+
+Both POSTs require `read` and `library:write`. Use one unmatched, unselected
+file in a completed folder import with a verified series link. Use the
+**staged file ID** in the URL and the **saved library issue ID** from an
+eligible file candidate's `target_issue.id` in the body.
+
+1. POST to `/imports/{job_id}/follow-up/files/{file_id}/preview`:
+
+```json
+{"library_issue_id":812}
+```
+
+Compare `file` and `series` with `target_series`, `target_issue` and
+`target_editions`. Pullbox checks the saved scan evidence, verified Metron
+or GCD links, issue number, edition and ownership. A conflicting match,
+download in progress, competing file or safety hold blocks the choice.
+
+2. Within ten minutes, POST to
+   `/imports/{job_id}/follow-up/files/{file_id}/confirm` with the same
+   API key and the issue preview's token:
+
+```json
+{"library_issue_id":812,"confirmation":"<preview token>","confirm":true}
+```
+
+The response is the staged file with `status: matched`, `matched_issue_id`,
+`selected: false`, `library_file_id: null` and `follow_up: true`. The job
+stays completed. On HTTP 409, reload the file and candidates before reviewing
+again. A confirmed match cannot be overwritten using these endpoints.
+
+The file remains in Follow-up, even if it was the last unmatched file.
+Its outcome lists `recovery_pending` in `follow_up_reasons`. The event
+`import_follow_up_issue_matched` records the choice, not a registration.
+Neither request opens the archive, contacts providers, changes ownership
+or queues work. Recovery requires a separate, fresh review in Pullbox.
+
 ## Import activity and file outcomes
 
 These GETs require only `read`. They report committed database state, not a

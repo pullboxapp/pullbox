@@ -15,8 +15,11 @@ from pullbox.core.api_keys import ApiScope
 from pullbox.core.exceptions import ConfigurationError, ValidationError
 from pullbox.schemas.api_imports import (
     ConfirmExecution,
+    ConfirmFollowUpIssue,
     ConfirmFollowUpSeries,
     ConfirmReview,
+    FileRecord,
+    FollowUpIssueRequest,
     FollowUpSeriesRequest,
     ImportControlPreview,
     ImportExecution,
@@ -115,6 +118,48 @@ async def confirm_import_follow_up_series(
         job_id=job_id,
         series_id=series_id,
         library_series_id=body.library_series_id,
+        actor=key.user_id,
+    )
+    return result
+
+
+@router.post("/{job_id}/follow-up/files/{file_id}/preview", openapi_extra=decide.schema)
+async def preview_import_follow_up_issue(
+    job_id: RecordId,
+    file_id: RecordId,
+    session: DbSession,
+    body: FollowUpIssueRequest,
+    key: Reviewer,
+    response: Response,
+) -> ImportReview:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await recovery.preview_issue(session, job_id, file_id, key, body)
+    except ValidationError as exc:
+        raise review.conflict() from exc
+
+
+@router.post("/{job_id}/follow-up/files/{file_id}/confirm", openapi_extra=decide.schema)
+async def confirm_import_follow_up_issue(
+    job_id: RecordId,
+    file_id: RecordId,
+    session: DbSession,
+    body: ConfirmFollowUpIssue,
+    key: Reviewer,
+    response: Response,
+) -> FileRecord:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        result = await recovery.confirm_issue(session, job_id, file_id, key, body)
+        await session.commit()
+    except (ValidationError, IntegrityError) as exc:
+        await session.rollback()
+        raise review.conflict() from exc
+    logger.info(
+        "import_api_follow_up_issue_confirmed",
+        job_id=job_id,
+        file_id=file_id,
+        library_issue_id=body.library_issue_id,
         actor=key.user_id,
     )
     return result

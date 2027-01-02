@@ -165,15 +165,35 @@ async def prepare(
             session, job, request.library_series_id, review, actor, lock=lock, follow_up=False
         )
 
-    if not review.series or not review.affected_files:
+    if not request.library_issue_id:
         raise _blocked()
-    if not review.file or not review.series.library_series_id or not request.library_issue_id:
+    return await prepare_issue(
+        session, job, request.library_issue_id, review, actor, lock=lock, follow_up=False
+    )
+
+
+async def prepare_issue(
+    session: AsyncSession,
+    job: ImportJob,
+    library_issue_id: int,
+    review: ImportReview,
+    actor: int,
+    *,
+    lock: bool,
+    follow_up: bool,
+) -> dict[str, Any]:
+    if (
+        not review.series
+        or not review.series.library_series_id
+        or not review.file
+        or review.affected_files != 1
+    ):
         raise _blocked()
     # Reuse the execution ownership checks, including additional digital copies.
     from pullbox.services.api_import_execution import library_targets
 
     series = await _target_series(session, review.series.library_series_id, lock)
-    issue = await session.get(Issue, request.library_issue_id, with_for_update=lock)
+    issue = await session.get(Issue, library_issue_id, with_for_update=lock)
     if not issue or issue.series_id != series.id:
         raise _blocked()
     if lock:
@@ -183,7 +203,11 @@ async def prepare(
             .with_for_update()
         )
     await library_targets(session, set(), {issue.id: (series.id, issue.comicvine_id)}, lock=lock)
-    _, parent, file, _, _ = await native_review_context(session, job.id, review.file.id)
+    _, parent, file, _, _ = await native_review_context(
+        session, job.id, review.file.id, follow_up=follow_up
+    )
+    if follow_up and series_block(parent, series):
+        raise _blocked()
     if await unavailable(session, file, [issue]):
         raise _blocked()
     edition = (await library_editions(session, [issue]))[issue.id]
@@ -223,7 +247,7 @@ async def apply(
             follow_up=follow_up,
         )
         event = "import_follow_up_series_matched" if follow_up else "import_library_series_matched"
-    elif not follow_up and review.file and review.target_issue:
+    elif review.action == "match_file" and review.file and review.target_issue:
         file = await assign_native_issue(
             session,
             review.job_id,
@@ -232,10 +256,11 @@ async def apply(
             token,
             actor,
             select_file=False,
+            follow_up=follow_up,
         )
         if file.status != ImportedFileStatus.MATCHED or file.include_in_import:
             raise _blocked()
-        event = "import_library_issue_matched"
+        event = "import_follow_up_issue_matched" if follow_up else "import_library_issue_matched"
     else:
         raise _blocked()
     session.add(

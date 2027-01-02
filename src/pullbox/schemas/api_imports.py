@@ -269,6 +269,14 @@ class ConfirmFollowUpSeries(FollowUpSeriesRequest, ImportApproval):
     pass
 
 
+class FollowUpIssueRequest(Input):
+    library_issue_id: int = Field(strict=True, ge=1, le=2**31 - 1)
+
+
+class ConfirmFollowUpIssue(FollowUpIssueRequest, ImportApproval):
+    pass
+
+
 class ImportReview(BaseModel):
     job_id: int
     job: ImportRecord | None = None

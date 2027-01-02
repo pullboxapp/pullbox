@@ -40,6 +40,7 @@ from pullbox.services.import_history_scope import (
     archive_eligible_filter,
     follow_up_job_filter,
     misplaced_file_filter,
+    pending_issue_choice,
 )
 from pullbox.services.import_job_archive import ARCHIVABLE_STATUSES
 from pullbox.services.import_metadata_follow_up import failed_metadata_write_filter
@@ -184,6 +185,19 @@ async def series_records(
     session: AsyncSession, job: Job, groups: Sequence[Group]
 ) -> list[SeriesRecord]:
     counts = await _counts(session, File.import_series_id, File.status, [g.id for g in groups])
+    pending: set[int] = set()
+    if finished(job) and any(FileStatus.MATCHED.value in stats for stats in counts.values()):
+        pending = set(
+            await session.scalars(
+                select(File.import_series_id)
+                .where(
+                    File.import_job_id == job.id,
+                    File.import_series_id.in_([g.id for g in groups]),
+                    pending_issue_choice(),
+                )
+                .distinct()
+            )
+        )
     library_ids = [g.series_id for g in groups if g.series_id and g.status == SeriesStatus.IMPORTED]
     outcomes = (
         dict(
@@ -221,6 +235,7 @@ async def series_records(
         if (
             idle(job)
             and job.status == JobStatus.COMPLETED
+            and g.id not in pending
             and (
                 (
                     g.status in (SeriesStatus.NO_MATCH, SeriesStatus.RECOVERY_PENDING)
@@ -251,6 +266,7 @@ async def series_records(
                 follow_up=finished(job)
                 and (
                     g.status in FOLLOW_UP_SERIES_STATUSES
+                    or g.id in pending
                     or catalog in MANUAL_CATALOG_OUTCOMES
                     or bool(unmatched)
                 ),
@@ -281,15 +297,18 @@ async def file_records(
         return []
     groups = {g.id: g for g in parents}
     flags = await session.execute(
-        select(File.id, failed_metadata_write_filter(), misplaced_file_filter()).where(
-            File.id.in_([f.id for f in files])
-        )
+        select(
+            File.id, failed_metadata_write_filter(), misplaced_file_filter(), pending_issue_choice()
+        ).where(File.id.in_([f.id for f in files]))
     )
-    by_id = {fid: (bool(failed), bool(misplaced)) for fid, failed, misplaced in flags}
+    by_id = {
+        fid: (bool(failed), bool(misplaced), bool(pending))
+        for fid, failed, misplaced, pending in flags
+    }
     result = []
     for f in files:
         group = groups.get(f.import_series_id)
-        failed, misplaced = by_id.get(f.id, (False, False))
+        failed, misplaced, pending = by_id.get(f.id, (False, False, False))
         actions: list[ReviewAction] = []
         if group and selectable(f, group) and editable(job, group.id):
             actions.append("select_file")
@@ -346,7 +365,7 @@ async def file_records(
                 metadata_write_failed=failed,
                 misplaced_source=misplaced,
                 follow_up=finished(job)
-                and (f.status in FOLLOW_UP_FILE_STATUSES or failed or misplaced),
+                and (f.status in FOLLOW_UP_FILE_STATUSES or pending or failed or misplaced),
                 actions=actions,
             )
         )

@@ -34,6 +34,7 @@ from pullbox.services.import_file_issue_signals import (
 )
 from pullbox.services.import_file_resolution import load_issue_lookup_for_series
 from pullbox.services.import_file_selection import set_review_file_selection
+from pullbox.services.import_history_scope import pending_issue_choice
 from pullbox.services.import_job_actions import build_series_created_action_payload
 from pullbox.services.import_job_execution_items import ensure_target_issue_summary_for_import_file
 from pullbox.services.import_mylar_followup import (
@@ -355,7 +356,7 @@ def _active_issue_recovery_clause() -> ColumnElement[bool]:
             sa_select(ImportedFile.id)
             .where(
                 ImportedFile.import_series_id == ImportedSeries.id,
-                ImportedFile.status == ImportedFileStatus.NO_MATCH,
+                or_(ImportedFile.status == ImportedFileStatus.NO_MATCH, pending_issue_choice()),
             )
             .exists(),
         ),
