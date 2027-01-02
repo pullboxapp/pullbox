@@ -7,12 +7,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from pullbox.models.config import SystemConfig
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from tests.unit.test_catalog_reader import installed_reader
 from tests.unit.test_catalog_service import Server
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 pytest_plugins = ["conftest_security"]
+METADATA_URLS = ("/settings?tab=metadata", "/htmx/settings/metadata")
 
 
 @pytest.fixture
@@ -74,7 +76,14 @@ async def test_metadata_settings_explains_local_storage_and_progress(authenticat
     assert "A download never moves or imports comics." in response.text
 
 
-@pytest.mark.parametrize("url", ["/settings?tab=metadata", "/htmx/settings/metadata"])
+async def _metadata_settings(client, url):
+    response = await client.get(url)
+    assert response.status_code == 200
+    headings = re.findall(r"<h2\b[^>]*>([^<]+)</h2>", response.text)
+    return response.text, headings
+
+
+@pytest.mark.parametrize("url", METADATA_URLS)
 @pytest.mark.parametrize("gcd_api_enabled", [True, False])
 async def test_metadata_settings_provider_card_order(
     authenticated_client, monkeypatch, url, gcd_api_enabled
@@ -85,22 +94,44 @@ async def test_metadata_settings_provider_card_order(
         update={"metadata_gcd_api_v2_enabled": gcd_api_enabled}
     )
     monkeypatch.setattr(settings_routes, "get_settings", lambda: settings)
-    response = await authenticated_client.get(url)
-    assert response.status_code == 200
-    headings = re.findall(r"<h2\b[^>]*>([^<]+)</h2>", response.text)
-    start = headings.index("Metadata priority")
-    end = headings.index("Refresh policy")
-    assert headings[start:end] == [
+    _, headings = await _metadata_settings(authenticated_client, url)
+    cards = [
         "Metadata priority",
         "Metadata sources",
         "ComicVine access",
         "Local Comic Vine catalog",
         "Metron access",
-        *(["GCD API access"] if gcd_api_enabled else []),
+        "GCD API access",
         "GCD local database",
         "Metadata proxy",
         "Metadata cache",
+        "Refresh policy",
     ]
+    expected = [card for card in cards if gcd_api_enabled or card != "GCD API access"]
+    assert [heading for heading in headings if heading in cards] == expected
+
+
+@pytest.mark.parametrize("url", METADATA_URLS)
+async def test_metadata_settings_publisher_aliases(authenticated_client, url):
+    html, headings = await _metadata_settings(authenticated_client, url)
+    assert headings.count("Publisher aliases") == 1
+    assert 'aria-label="Standard publisher names"' in html
+    assert 'hx-post="/htmx/settings/metadata/publisher-aliases"' in html
+    assert 'hx-target="#publisher-aliases"' in html
+    assert 'id="publisher-alias-name"' in html
+    assert 'id="publisher-alias-target"' in html
+
+
+@pytest.mark.parametrize("url", METADATA_URLS)
+async def test_metadata_settings_provider_health_checks(authenticated_client, sec_db, url):
+    async with sec_db.begin() as session:
+        session.add(SystemConfig(key="health_metron_interval_hours", value="12"))
+
+    html, headings = await _metadata_settings(authenticated_client, url)
+    assert headings.count("Provider health checks") == 1
+    assert 'id="provider-health"' in html
+    assert re.search(r'name="health_metadata_interval_hours"[^>]*value="8"', html)
+    assert re.search(r'name="health_metron_interval_hours"[^>]*value="12"', html)
 
 
 async def test_add_series_labels_local_search_without_api_key(
