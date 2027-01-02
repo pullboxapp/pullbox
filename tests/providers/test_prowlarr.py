@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 
+import pullbox
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.providers.base import SearchQuery
 from pullbox.providers.indexer.prowlarr import ProwlarrError, ProwlarrIndexer
@@ -297,3 +298,8 @@ class TestCapabilitiesAndHealth:
 
         indexer._client.aclose.assert_awaited_once()  # type: ignore[attr-defined]
         indexer._xml_parser.close.assert_awaited_once()  # type: ignore[attr-defined]
+
+
+def test_client_sets_pullbox_user_agent() -> None:
+    indexer = _make_indexer()
+    assert indexer._client.headers["user-agent"] == f"Pullbox/{pullbox.__version__}"

@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import structlog
 
+import pullbox
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.providers.base import (
@@ -67,7 +68,10 @@ class ProwlarrIndexer:
         self._api_key = api_key
         self._indexer_ids = indexer_ids
         self._indexer_rankings = indexer_rankings or {}
-        self._client = httpx.AsyncClient(timeout=_REQUEST_TIMEOUT)
+        self._client = httpx.AsyncClient(
+            timeout=_REQUEST_TIMEOUT,
+            headers={"User-Agent": f"Pullbox/{pullbox.__version__}"},
+        )
         # Reuse Newznab XML parsing via a lightweight instance
         self._xml_parser = NewznabIndexer(name="prowlarr", url=url, api_key=api_key)
 

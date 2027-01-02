@@ -20,6 +20,7 @@ import structlog
 from defusedxml import ElementTree as DefusedElementTree
 from defusedxml.common import DefusedXmlException
 
+import pullbox
 from pullbox.core.acquisition import AcquisitionProtocol
 from pullbox.core.issue_numbers import format_issue_number
 from pullbox.providers.base import (
@@ -68,7 +69,10 @@ class NewznabIndexer:
         self._name = name
         self._base_url = url.rstrip("/")
         self._api_key = api_key
-        self._client = httpx.AsyncClient(timeout=request_timeout)
+        self._client = httpx.AsyncClient(
+            timeout=request_timeout,
+            headers={"User-Agent": f"Pullbox/{pullbox.__version__}"},
+        )
         self._min_interval = 60.0 / rate_limit_per_minute
         self._last_request_time = 0.0
 
