@@ -195,4 +195,6 @@ async def load_pull_list(
         .offset(offset)
     )
 
-    return PullSummary(*totals), total, [PullRow(*row) for row in result]
+    # PostgreSQL returns Decimal for sums of bigint counts; the UI expects integer totals.
+    summary = PullSummary._make(map(int, totals))
+    return summary, total, [PullRow(*row) for row in result]

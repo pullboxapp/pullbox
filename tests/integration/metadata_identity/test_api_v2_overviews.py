@@ -6,8 +6,10 @@ from sqlalchemy import select
 
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
-from pullbox.models import Issue, IssueStatus, Series, SeriesExternalIdentity
+from pullbox.models import Issue, IssueStatus, LibraryRoot, Series, SeriesExternalIdentity
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
+from pullbox.models.pending_match import PendingMatch
+from pullbox.models.story_arc import IssueStoryArc, StoryArc, StoryArcResolutionState
 from pullbox.models.whats_new import WhatsNewReleaseCache
 from pullbox.services.submission_guard import AIRDC_RETRY_PENDING
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
@@ -16,6 +18,7 @@ from tests.integration.metadata_identity.test_api_v2_foundation import issue_key
 from tests.integration.metadata_identity.test_api_v2_foundation import sec_db as sec_db
 from tests.integration.metadata_identity.test_whats_new_issue_state import (
     DAY,
+    add_download,
     add_file,
     prepare,
     release,
@@ -118,6 +121,79 @@ async def test_download_bounds_and_permissions(access):
     for query in ("limit=201", "offset=-1", "view=all", "cancel=1"):
         await access("/downloads?" + query, status=422)
     assert (await access("/downloads"))["items"] == []
+
+
+async def test_pull_list_summary_preserves_all_ten_totals_when_filtered(
+    access, authenticated_client, sec_db, tmp_path
+):
+    # Distinct totals catch swapped columns in the positional summary mapping.
+    async with sec_db.begin() as db:
+        root = LibraryRoot(name="Comics", path=str(tmp_path))
+        arc = StoryArc(name="Crossover", monitored=True)
+        db.add_all([root, arc])
+
+        def add_run(title, statuses, *, monitored=True):
+            series = Series(title=title, sort_title=title, monitored=monitored)
+            issues = [
+                Issue(series=series, issue_number=n, status=status)
+                for n, status in enumerate(statuses, 1)
+            ]
+            db.add_all(issues)
+            return issues
+
+        owned = add_run("Complete", [IssueStatus.OWNED] * 6)
+        active = [
+            add_run(title, [IssueStatus.WANTED] * 3 + [IssueStatus.DOWNLOADING])
+            for title in ("First", "Second")
+        ]
+        add_run("Waiting", [IssueStatus.WANTED] * 2)
+        paused = add_run(
+            "Paused", [IssueStatus.SKIPPED] * 9 + [IssueStatus.UNKNOWN] * 2, monitored=False
+        )
+        await db.flush()
+        for issue in owned:
+            await add_file(db, root, issue)
+        for run in active:
+            await add_download(db, run[-1], DownloadState.DOWNLOADING)
+        for n, issue in enumerate(paused[:9], 1):
+            db.add(
+                IssueStoryArc(
+                    story_arc_id=arc.id,
+                    issue_id=issue.id,
+                    sequence_number=n,
+                    source_ordinal=n,
+                    resolution_state=StoryArcResolutionState.RESOLVED,
+                )
+            )
+        for issue in paused[:5]:
+            db.add(
+                PendingMatch(
+                    issue_id=issue.id,
+                    release_title=f"Candidate {issue.id}",
+                    download_url=f"https://example.test/{issue.id}",
+                    confidence="medium",
+                )
+            )
+
+    page = await access("/pull-list?filter=paused")
+    assert page["total"] == 1
+    assert page["summary"] == {
+        "monitored_series": 4,
+        "paused_series": 1,
+        "wanted_series": 3,
+        "total_wanted": 8,
+        "downloading_series": 2,
+        "owned_issues": 6,
+        "monitored_issues": 16,
+        "review_total": 7,
+        "arc_total": 9,
+        "review_arc_total": 5,
+        "completion_pct": 38,
+    }
+    # The HTML gauge uses the raw counts, before API validation can coerce them.
+    rendered = await authenticated_client.get("/pull-list?filter=paused")
+    assert rendered.status_code == 200
+    assert "8 total wanted" in rendered.text
 
 
 async def test_pull_list_uses_real_ownership_and_keeps_paused_reviews(access, sec_db, tmp_path):
