@@ -1,9 +1,11 @@
 """One-use release choices. Private source locators never leave this process."""
 
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from secrets import token_urlsafe
 from time import monotonic
+from typing import Protocol
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,13 +47,18 @@ class Choice:
     created: float = field(default_factory=lambda: monotonic())
 
 
-class Choices:
+class _Timed(Protocol):
+    @property
+    def created(self) -> float: ...
+
+
+class ReviewStore[T: _Timed]:
     """Consume before awaiting. Expiration, eviction or restart requires a fresh review."""
 
     def __init__(self) -> None:
-        self.items: OrderedDict[str, Choice] = OrderedDict()
+        self.items: OrderedDict[str, T] = OrderedDict()
 
-    def offer(self, choice: Choice) -> str:
+    def offer(self, choice: T) -> str:
         while self.items and (
             len(self.items) >= 2048 or next(iter(self.items.values())).created <= monotonic() - 600
         ):
@@ -60,6 +67,15 @@ class Choices:
         self.items[token] = choice
         return token
 
+    def consume(self, token: str, accepts: Callable[[T], bool]) -> T | None:
+        choice = self.items.get(token)
+        if choice is None or not accepts(choice):
+            return None
+        del self.items[token]
+        return choice if choice.created > monotonic() - 600 else None
+
+
+class Choices(ReviewStore[Choice]):
     def take(
         self,
         token: str,
@@ -69,17 +85,16 @@ class Choices:
         match_id: int | None = None,
         issue_id: int | None = None,
     ) -> Choice:
-        choice = self.items.get(token)
-        if (
-            choice is None
-            or choice.key != key
-            or choice.match_id != match_id
-            or choice.action != action
-            or (issue_id is not None and issue_id != choice.target.issue_id)
-        ):
-            raise conflict()
-        del self.items[token]
-        if choice.created <= monotonic() - 600:
+        choice = self.consume(
+            token,
+            lambda item: (
+                item.key == key
+                and item.match_id == match_id
+                and item.action == action
+                and (issue_id is None or issue_id == item.target.issue_id)
+            ),
+        )
+        if choice is None:
             raise conflict()
         return choice
 

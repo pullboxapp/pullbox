@@ -595,6 +595,48 @@ requires a new search or preview. On a conflict, check current state first.
 queue, recovery status and history. Replacement, transfer retries, cancellations and
 clearing holds are not API v2 operations.
 
+## Blocklist
+
+With `read`, use `GET /blocklist` to list release blocks and
+`GET /blocklist/{entry_id}` to inspect one. These are local reads. The list
+accepts `limit` (default 50, maximum 200), `offset`, `series_id`,
+`reason=failed|rejected|manual` and `block_type=title|direct_route`. Use
+`q` for release, group, host or series text, or an issue designation such
+as `#0.5` (URL-encode the hash as `%23`). Sort by `created_at`, `title`,
+`series`, `release_group` or `reason`; prefix with `-` for descending
+order (default `-created_at`).
+
+A `title` block applies to the normalized release title across the library.
+A `direct_route` block applies to one direct-download route only. Records
+distinguish `release_group` from `route_host` and include current linked
+publication details when available. Private locators and raw errors are
+omitted. For temporary failures, `cleanup_eligible_at` is the earliest
+cleanup date, not a guarantee that the block will be removed then. It is
+null for permanent blocks or when cleanup is disabled.
+
+Both steps below require `read` and `acquisition:write`:
+
+1. POST `{}` to `/blocklist/{entry_id}/unblock/preview`. Review the
+   returned `entry` and `effect` (`remove_title_block` or
+   `remove_direct_route_block`). The preview does not change eligibility.
+2. POST to `/blocklist/{entry_id}/unblock/confirm` with the same entry ID,
+   the returned confirmation, the exact reviewed block type and explicit
+   approval. For example:
+
+```json
+{"confirmation":"<opaque choice>","block_type":"direct_route","confirm_unblock":true}
+```
+
+The confirmation is single-use and bound to the API key and reviewed
+record for at most ten minutes on the same worker. On HTTP 409, recheck
+the entry and preview again if needed. A restart, eviction, removal or
+change to the reviewed evidence invalidates the approval.
+
+Removing a block can make a release eligible for future searches. It does
+not start a search, retry a transfer, remove other blocks on that release,
+change release-group rules or undo issue-specific rejections. There is no
+bulk unblock operation.
+
 ## Post-Processing Queue and History
 
 Use `read` for these local snapshots. No GET inspects an archive or polls

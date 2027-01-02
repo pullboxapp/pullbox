@@ -13,6 +13,7 @@ from pullbox.api.v2.acquisition import router as acquisition_router
 from pullbox.api.v2.acquisition_reads import router as acquisition_reads_router
 from pullbox.api.v2.activity import router as activity_router
 from pullbox.api.v2.additions import router as additions_router
+from pullbox.api.v2.blocklist import router as blocklist_router
 from pullbox.api.v2.catalog import router as catalog_router
 from pullbox.api.v2.catalog_edits import router as edits_router
 from pullbox.api.v2.contracts import ERRORS, PREFIX
@@ -107,6 +108,7 @@ v2_router.include_router(links_router)
 v2_router.include_router(additions_router)
 v2_router.include_router(acquisition_reads_router)
 v2_router.include_router(acquisition_router)
+v2_router.include_router(blocklist_router)
 v2_router.include_router(processing_reads_router)
 v2_router.include_router(processing_router)
 v2_router.include_router(import_reads_router)

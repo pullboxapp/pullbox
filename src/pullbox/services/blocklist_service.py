@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import structlog
@@ -120,7 +121,12 @@ class BlocklistService:
             )
             return None
 
+        # SQLite can reuse the last deleted ID within one server timestamp second.
+        # A new block must not inherit an earlier entry's removal approval.
+        now = datetime.now(UTC)
         entry = BlocklistEntry(
+            created_at=now,
+            updated_at=now,
             release_title=release_title,
             release_title_normalized=normalized,
             reason=reason,
@@ -170,7 +176,10 @@ class BlocklistService:
             )
             return None
 
+        now = datetime.now(UTC)
         entry = BlocklistEntry(
+            created_at=now,
+            updated_at=now,
             release_title=release_title,
             release_title_normalized=normalized,
             reason=BlocklistReason.FAILED,
@@ -258,19 +267,26 @@ class BlocklistService:
         return count
 
     @staticmethod
-    async def get_entry(session: AsyncSession, entry_id: int) -> BlocklistEntry | None:
+    async def get_entry(
+        session: AsyncSession, entry_id: int, *, for_update: bool = False
+    ) -> BlocklistEntry | None:
         """Get a single entry by ID."""
         if entry_id <= 0:
             return None
-        result = await session.execute(
+        query = (
             select(BlocklistEntry)
             .options(
                 joinedload(BlocklistEntry.series),
-                joinedload(BlocklistEntry.issue),
+                joinedload(BlocklistEntry.issue).joinedload(Issue.series),
                 joinedload(BlocklistEntry.indexer),
             )
             .where(BlocklistEntry.id == entry_id)
         )
+        if for_update:
+            query = query.with_for_update(of=BlocklistEntry).execution_options(
+                populate_existing=True
+            )
+        result = await session.execute(query)
         return result.unique().scalar_one_or_none()
 
     @staticmethod
@@ -283,6 +299,7 @@ class BlocklistService:
         series_id: int | None = None,
         search: str | None = None,
         sort: str = "-created_at",
+        route_only: bool | None = None,
     ) -> tuple[list[BlocklistEntry], int]:
         """List entries with filtering, sorting, and pagination.
 
@@ -293,6 +310,9 @@ class BlocklistService:
         Valid fields: title, reason, release_group, created_at.
         """
         conditions = _conditions(reason, series_id, search)
+        if route_only is not None:
+            route = BlocklistEntry.release_title_normalized.startswith(_DIRECT_ARTIFACT_KEY_PREFIX)
+            conditions.append(route if route_only else ~route)
         count_query = (
             select(func.count(BlocklistEntry.id))
             .select_from(BlocklistEntry)
