@@ -16,6 +16,8 @@ the method and path template, such as `PATCH /api/v2/issues/{issue_id}`.
 | Scope | Intended access |
 | --- | --- |
 | `read` | Library reads |
+| `reading:read` | View the key owner's reading activity |
+| `reading:write` | Update the owner's progress, lists and bookmarks (also requires `reading:read`) |
 | `metadata:write` | Metadata decisions |
 | `acquisition:write` | Search and download actions |
 | `library:write` | Managed library and file operations |
@@ -29,7 +31,7 @@ effect on the next authentication.
 
 ## Reading the catalog
 
-All paths below are relative to `/api/v2`. GET requires `read`. Use Pullbox
+All paths below are relative to `/api/v2`. Catalog GET requires `read`. Use Pullbox
 record IDs in the path, not provider IDs.
 
 | Paged GET | Optional filters |
@@ -48,6 +50,52 @@ the catalog count and `library_issue_count` counts issue records. On Issues,
 `number` is text, `inherited_fields` identifies inherited values, and
 `catalog_page_count` is independent of `files[].page_count`. File paths and
 checksums are not part of these responses.
+
+## Personal reading
+
+Reading uses the key owner's browser reader data, never a supplied user ID.
+GET requires `reading:read`; PUT requires both `reading:read` and `reading:write`.
+Neither `read` nor `admin` grants access. If the reader is disabled these
+routes return 404. No route serves comic pages, downloads or cache controls.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/reading` | Continue Reading by default. Set `view=continue`, `want-to-read` or `read`; use `offset` and `limit` (default 24, maximum 100). |
+| GET | `/reader/issues/{issue_id}/state` | Readability and personal state without opening the comic. |
+| GET | `/reader/issues/{issue_id}/manifest` | Actual page count, file revision, initial zero-based page, state and Story Arc entries. |
+| PUT | `/reader/issues/{issue_id}/completion` | Send `{"expected_version":0,"completed":true}` to mark read. |
+| PUT | `/reader/issues/{issue_id}/want-to-read` | Send `{"expected_version":0,"want_to_read":true}` to add a readable comic. |
+| GET, PUT | `/reader/series/{series_id}/bookmark` | Read or set the Series position. |
+| GET, PUT | `/reader/story-arcs/{arc_id}/bookmark` | Read or set the exact Story Arc entry. |
+| PUT | `/reader/issues/{issue_id}/progress` | Save a settled page and one bookmark together. |
+
+Use the latest `state.state_version` for `expected_version` (zero before
+the first save). Set a flag to false to clear it. Marking an issue read
+removes it from Want to Read.
+
+GET the relevant bookmark first. When `saved` is false, an available
+position is only a suggested start. An unavailable saved position does
+not silently advance. To move only the bookmark, PUT its `revision` as
+`expected_revision` with `issue_id` and, for an arc, the exact `entry_id`.
+
+For progress, use the manifest's `revision` and `page_count`, not the
+catalog's page count. For example, to save the second page in a Series:
+
+```json
+{
+  "expected_version": 0,
+  "revision": "<manifest revision>",
+  "page_count": 24,
+  "page_index": 1,
+  "bookmark": {"series_id": 12, "expected_revision": "<bookmark revision>"}
+}
+```
+
+For a Story Arc replace `series_id` with `story_arc_id` and `entry_id`
+from the selected manifest entry. Only set `completion_candidate` on the
+last page or `reread_started` on page zero. A stale version, changed file
+or conflicting position returns 409 without saving either change. Reload
+the state, manifest and bookmark before deciding whether to retry.
 
 ## Reading relationships
 

@@ -49,12 +49,13 @@
             <legend class="text-sm font-medium text-pb-text">Permissions</legend>
             <p class="mt-1 text-xs text-pb-text-sec">Choose at least one. To edit Series, Issue or Story Arc metadata, select both Read library and Edit metadata. Edits stay in the library and do not write files. Other permissions apply as operations become available.</p>
             <div class="mt-2 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
-              {% for scope, label in [('read', 'Read library'), ('metadata:write', 'Edit metadata'), ('acquisition:write', 'Acquire downloads'), ('library:write', 'Manage library'), ('admin', 'Administration')] %}
+              {% for scope, label in [('read', 'Read library'), ('reading:read', 'View my reading activity'), ('reading:write', 'Update my reading activity'), ('metadata:write', 'Edit metadata'), ('acquisition:write', 'Acquire downloads'), ('library:write', 'Manage library'), ('admin', 'Administration')] %}
               <label class="flex items-center gap-2">
                 <input type="checkbox" x-model="keyScopes" value="{{ scope }}"> {{ label }}
               </label>
               {% endfor %}
             </div>
+            <p class="mt-1 text-xs text-pb-text-sec">To save progress or bookmarks, select both reading permissions. They apply only to your reading activity.</p>
           </fieldset>
           <p x-show="keyVersion === 'v1'" class="mt-2 text-xs text-pb-text-sec">
             For existing integrations only. Legacy keys have all v1 automation permissions and cannot access v2.

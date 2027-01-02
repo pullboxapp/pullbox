@@ -19,6 +19,8 @@ MAX_API_KEY_NAME_LENGTH = 100
 
 class ApiScope(StrEnum):
     READ = "read"
+    READING_READ = "reading:read"
+    READING_WRITE = "reading:write"
     METADATA = "metadata:write"
     ACQUISITION = "acquisition:write"
     LIBRARY = "library:write"

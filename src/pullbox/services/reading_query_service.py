@@ -183,6 +183,7 @@ async def list_continue_reading(
     user_id: int,
     page: int,
     per_page: int,
+    offset: int | None = None,
 ) -> ReadingPage:
     _validate_page(page=page, per_page=per_page)
     filters = (
@@ -200,6 +201,7 @@ async def list_continue_reading(
         ),
         page=page,
         per_page=per_page,
+        offset=offset,
         require_file=True,
     )
 
@@ -210,6 +212,7 @@ async def list_want_to_read(
     user_id: int,
     page: int,
     per_page: int,
+    offset: int | None = None,
 ) -> ReadingPage:
     _validate_page(page=page, per_page=per_page)
     return await _list_reading_issues(
@@ -224,6 +227,7 @@ async def list_want_to_read(
         ),
         page=page,
         per_page=per_page,
+        offset=offset,
         require_file=False,
     )
 
@@ -234,6 +238,7 @@ async def list_read_issues(
     user_id: int,
     page: int,
     per_page: int,
+    offset: int | None = None,
 ) -> ReadingPage:
     _validate_page(page=page, per_page=per_page)
     return await _list_reading_issues(
@@ -248,6 +253,7 @@ async def list_read_issues(
         ),
         page=page,
         per_page=per_page,
+        offset=offset,
         require_file=False,
     )
 
@@ -457,6 +463,7 @@ async def _list_reading_issues(
     order_by: tuple[ColumnElement[Any], ...],
     page: int,
     per_page: int,
+    offset: int | None,
     require_file: bool,
 ) -> ReadingPage:
     issue_join = IssueReaderState.issue_id == Issue.id
@@ -476,7 +483,7 @@ async def _list_reading_issues(
             item_statement.where(*filters)
             .order_by(*order_by)
             .limit(per_page)
-            .offset((page - 1) * per_page)
+            .offset((page - 1) * per_page if offset is None else offset)
         )
     ).all()
     return ReadingPage(

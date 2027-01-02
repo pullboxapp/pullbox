@@ -13,13 +13,21 @@ from pullbox.api.deps import (
     InteractiveOperatorUser,
     get_request_session_factory,
 )
-from pullbox.config import get_settings
-from pullbox.core.events import (
-    ReaderCompletionChanged,
-    ReaderWantToReadChanged,
-    get_event_bus,
+from pullbox.api.reader_shared import (
+    content_service as _content_service,
 )
-from pullbox.core.page_sources import PageSourceError, PageSourceErrorCode, ReaderResourceLimits
+from pullbox.api.reader_shared import (
+    emit_reader_events as _emit_reader_events,
+)
+from pullbox.api.reader_shared import (
+    manifest_initial_page as _manifest_initial_page,
+)
+from pullbox.api.reader_shared import (
+    state_response as _state_response,
+)
+from pullbox.config import get_settings
+from pullbox.core.events import get_event_bus
+from pullbox.core.page_sources import PageSourceError, PageSourceErrorCode
 from pullbox.core.page_sources.capabilities import inspect_reader_capabilities
 from pullbox.schemas.reader import (
     ReaderAdjacentIssueResponse,
@@ -32,7 +40,6 @@ from pullbox.schemas.reader import (
     ReaderProgressResponse,
     ReaderProgressUpdate,
     ReaderStateMutationResponse,
-    ReaderStateResponse,
     ReaderStoryArcOption,
     ReaderStoryArcResponse,
     ReaderWantToReadUpdate,
@@ -46,7 +53,6 @@ from pullbox.services.reader_arc_order import (
     reader_arc_exists,
 )
 from pullbox.services.reader_content_service import (
-    ReaderContentService,
     ReaderWorkerBusyError,
     ResolvedReaderSource,
     StaleReaderRevisionError,
@@ -55,9 +61,6 @@ from pullbox.services.reader_content_service import (
     resolve_reader_source,
 )
 from pullbox.services.reader_state_service import (
-    ReaderStateEventDescriptor,
-    ReaderStateEventKind,
-    ReaderStateSnapshot,
     ReaderStateTransition,
     ReaderStateValidationError,
     load_reader_state,
@@ -87,24 +90,6 @@ _ERROR_STATUS = {
     PageSourceErrorCode.RESOURCE_LIMIT: 413,
     PageSourceErrorCode.RENDERER_UNAVAILABLE: 503,
 }
-
-
-def _content_service(request: Request) -> ReaderContentService:
-    app = request.app
-    service = getattr(app.state, "reader_content_service", None)
-    if isinstance(service, ReaderContentService):
-        return service
-    settings = get_settings()
-    service = ReaderContentService(
-        cache_dir=settings.data_dir / "reader-cache",
-        limits=ReaderResourceLimits.from_settings(settings),
-        max_open_sources=settings.reader_open_source_cache_size,
-        max_cache_bytes=settings.reader_cache_max_mb * 1024 * 1024,
-        max_workers=settings.reader_worker_count,
-        worker_wait_seconds=settings.reader_worker_wait_seconds,
-    )
-    app.state.reader_content_service = service
-    return service
 
 
 def _require_reader_enabled() -> None:
@@ -617,7 +602,7 @@ async def reader_progress(
             status_code=status_code,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
-    await _emit_reader_events(transition.events)
+    await _emit_reader_events(transition.events, get_event_bus())
     snapshot = transition.after
     if (
         snapshot.last_page_index is None
@@ -662,7 +647,7 @@ async def reader_completion(
             completed=payload.completed,
         )
         await session.commit()
-    await _emit_reader_events(transition.events)
+    await _emit_reader_events(transition.events, get_event_bus())
     return _mutation_response(transition)
 
 
@@ -698,44 +683,8 @@ async def reader_want_to_read(
             enabled=payload.want_to_read,
         )
         await session.commit()
-    await _emit_reader_events(transition.events)
+    await _emit_reader_events(transition.events, get_event_bus())
     return _mutation_response(transition)
-
-
-def _manifest_initial_page(
-    state: ReaderStateSnapshot | None,
-    *,
-    current_page_count: int,
-) -> int:
-    if state is None or not state.is_continue_candidate or state.page_count != current_page_count:
-        return 0
-    return state.last_page_index or 0
-
-
-def _state_response(state: ReaderStateSnapshot | None) -> ReaderStateResponse:
-    if state is None:
-        return ReaderStateResponse(
-            page_index=None,
-            page_count=None,
-            progress_updated_at=None,
-            last_opened_at=None,
-            completed_at=None,
-            completion_updated_at=None,
-            want_to_read=False,
-            want_to_read_updated_at=None,
-            state_version=0,
-        )
-    return ReaderStateResponse(
-        page_index=state.last_page_index,
-        page_count=state.page_count,
-        progress_updated_at=state.progress_updated_at,
-        last_opened_at=state.last_opened_at,
-        completed_at=state.completed_at,
-        completion_updated_at=state.completion_updated_at,
-        want_to_read=state.want_to_read,
-        want_to_read_updated_at=state.want_to_read_updated_at,
-        state_version=state.state_version,
-    )
 
 
 def _arc_adjacent_response(
@@ -775,38 +724,6 @@ def _mutation_response(transition: ReaderStateTransition) -> ReaderStateMutation
         changed=transition.changed,
         state=_state_response(transition.after),
     )
-
-
-async def _emit_reader_events(
-    descriptors: tuple[ReaderStateEventDescriptor, ...],
-) -> None:
-    event_bus = get_event_bus()
-    for descriptor in descriptors:
-        if descriptor.kind is ReaderStateEventKind.COMPLETION_CHANGED:
-            if descriptor.completed is None or descriptor.origin is None:
-                continue
-            await event_bus.emit(
-                ReaderCompletionChanged(
-                    user_id=descriptor.user_id,
-                    issue_id=descriptor.issue_id,
-                    state_version=descriptor.state_version,
-                    completed=descriptor.completed,
-                    occurred_at=descriptor.occurred_at,
-                    origin=descriptor.origin.value,
-                )
-            )
-        elif descriptor.kind is ReaderStateEventKind.WANT_TO_READ_CHANGED:
-            if descriptor.want_to_read is None:
-                continue
-            await event_bus.emit(
-                ReaderWantToReadChanged(
-                    user_id=descriptor.user_id,
-                    issue_id=descriptor.issue_id,
-                    state_version=descriptor.state_version,
-                    enabled=descriptor.want_to_read,
-                    occurred_at=descriptor.occurred_at,
-                )
-            )
 
 
 def _raise_reader_busy(exc: ReaderWorkerBusyError) -> Never:

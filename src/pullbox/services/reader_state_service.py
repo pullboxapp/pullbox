@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, case, func, literal, or_, select
+from sqlalchemy import and_, case, false, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 async def save_series_bookmark(
-    session: AsyncSession, *, user_id: int, series_id: int, issue_id: int
+    session: AsyncSession, *, user_id: int, series_id: int, issue_id: int, insert_only: bool = False
 ) -> bool:
     """Update only the series the issue still belongs to, in the page-save transaction."""
     values = select(literal(user_id), Issue.series_id, Issue.id).where(
@@ -33,6 +33,7 @@ async def save_series_bookmark(
             stmt.on_conflict_do_update(
                 index_elements=[SeriesReaderBookmark.user_id, SeriesReaderBookmark.series_id],
                 set_={"issue_id": stmt.excluded.issue_id, "updated_at": func.now()},
+                where=false() if insert_only else None,
             ).returning(SeriesReaderBookmark.issue_id)
         )
         is not None

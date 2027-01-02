@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import false, func, literal, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,13 @@ class ArcReadAction:
 
 
 async def save_arc_bookmark(
-    session: AsyncSession, *, user_id: int, arc_id: int, entry_id: int, issue_id: int
+    session: AsyncSession,
+    *,
+    user_id: int,
+    arc_id: int,
+    entry_id: int,
+    issue_id: int,
+    insert_only: bool = False,
 ) -> bool:
     """Validate membership at write time, in the settled-page transaction."""
     member = IssueStoryArc
@@ -51,6 +57,7 @@ async def save_arc_bookmark(
                 "issue_id": statement.excluded.issue_id,
                 "updated_at": func.now(),
             },
+            where=false() if insert_only else None,
         ).returning(bookmark.entry_id)
     )
     return result is not None
