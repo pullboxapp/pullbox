@@ -29,8 +29,12 @@ async def gcd_arc_setup(authenticated_client, sec_app, sec_db, monkeypatch, tmp_
 
     settings = get_settings().model_copy(update={"metadata_gcd_api_v2_enabled": True})
     sec_app.dependency_overrides[get_settings_dep] = lambda: settings
-    for module in ("metadata_arc_search", "story_arc_source_routes"):
-        monkeypatch.setattr(f"pullbox.ui.{module}.get_settings", lambda: settings)
+    for module in (
+        "ui.metadata_arc_search",
+        "ui.story_arc_source_routes",
+        "services.story_arc_linked_sources",
+    ):
+        monkeypatch.setattr(f"pullbox.{module}.get_settings", lambda: settings)
     saved = await authenticated_client.put(
         "/api/v1/metadata/sources/gcd_api_v2/production",
         json=policy(credential=TOKEN),

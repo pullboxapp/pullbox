@@ -63,7 +63,7 @@ async def setup_file(client, factory, path, staged, plan, *, rating=None, case="
                     label = "Teen"
                 end = f"</{document}>".encode()
                 xml = original.read(name)
-                if document == "MetronInfo" and case != "extra_id":
+                if document == "MetronInfo" and case not in {"missing_gcd_id", "unlinked"}:
                     xml = xml.replace(
                         b"</IDS>", b'<ID source="Grand Comics Database">12</ID></IDS>'
                     )
@@ -119,6 +119,7 @@ async def setup_file(client, factory, path, staged, plan, *, rating=None, case="
         ("Rated M / Mature", "match", False),
         ("Rated M (Mature)", "match", True),
         ("", "match", False),
+        ("", "missing_gcd_id", False),
     ],
 )
 async def test_verified_sync_writes_once_preserving_prose_and_rating(
@@ -129,6 +130,10 @@ async def test_verified_sync_writes_once_preserving_prose_and_rating(
             authenticated_client, sec_db, path, staged, plan, rating=rating, case=case
         )
         before = path.read_bytes()
+        if case == "missing_gcd_id":
+            with ZipFile(path) as archive:
+                mi = fromstring(archive.read("MetronInfo.xml"))
+                assert mi.find("IDS/ID[@source='Grand Comics Database']") is None
         async with sec_db() as session:
             first = await inspect_issue_sync(session, iid)
             assert not first.preview.conflicts
@@ -189,6 +194,8 @@ async def test_verified_sync_writes_once_preserving_prose_and_rating(
             else:
                 assert ci.findtext("AgeRating") == "Mature 17+"
                 assert mi.findtext("AgeRating") == "Mature"
+                gcd_ids = mi.findall("IDS/ID[@source='Grand Comics Database']")
+                assert [node.text for node in gcd_ids] == ["12"]
                 assert member.values.content_rating.label == "Mature 17+"
                 assert member.values.content_rating.normalized == "Mature"
 
@@ -204,6 +211,7 @@ async def test_verified_sync_writes_once_preserving_prose_and_rating(
         (None, "locked"),
         ("Rated T+ (Teen Plus)", "match"),
         ("Mature", "wrong_parent"),
+        ("", "unlinked"),
         ("", "other_rating"),
         ("", "locked"),
         ("", "stale"),
@@ -259,20 +267,8 @@ async def test_unproven_repairs_stay_manual(authenticated_client, sec_db, tmp_pa
             ):
                 key = "issue.description" if rating is None else "xml.AgeRating"
                 assert any(c.key == key and not c.fill_source for c in result.preview.conflicts)
-        assert path.read_bytes() == before
-
-
-async def test_auto_rating_does_not_approve_an_additional_provider_id(
-    authenticated_client, sec_db, tmp_path
-):
-    async with prepared(sec_db, tmp_path) as (path, staged, plan):
-        iid, _ = await setup_file(
-            authenticated_client, sec_db, path, staged, plan, rating="", case="extra_id"
-        )
-        before = path.read_bytes()
-        async with sec_db() as session:
-            pair = await prepare_file_metadata(session, iid, automatic_pair=True)
-            assert pair.preview.ready and pair_review_reason(pair)
+                if case == "unlinked":
+                    assert not result.verified_id_fields
         assert path.read_bytes() == before
 
 
