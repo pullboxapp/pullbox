@@ -1,6 +1,6 @@
 """Downloads and Search History use the same issue identity, not the same timeline."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -55,8 +55,11 @@ async def test_historical_review_only_links_the_exact_pending_match(identity_pro
         common = dict(issue_id=issue.id, series_title=series.title, issue_number=1)
         best = {"title": "Book 001", "indexer": "Example", "size_bytes": 100}
         details = {"action_status": "queued", "acquisition_method": "indexer", "best_match": best}
+        started = datetime(2025, 1, 1, tzinfo=UTC)
         log = SearchLog(
             **common,
+            created_at=started,
+            updated_at=started,
             search_type=SearchType.AUTOMATED,
             results_found=4,
             results_queued=1,
@@ -64,9 +67,10 @@ async def test_historical_review_only_links_the_exact_pending_match(identity_pro
             details=details,
         )
 
-        def pending(key):
+        def pending(key, created_at):
             return PendingMatch(
                 issue_id=issue.id,
+                created_at=created_at,
                 release_title=best["title"],
                 file_size=100,
                 confidence="low",
@@ -74,7 +78,8 @@ async def test_historical_review_only_links_the_exact_pending_match(identity_pro
                 match_details={"indexer_name": "Example"},
             )
 
-        first, second = pending(1), pending(2)
+        first = pending(1, started)
+        second = pending(2, started + timedelta(seconds=1))
         s.add_all([first, log])
         await s.flush()
 
@@ -88,6 +93,10 @@ async def test_historical_review_only_links_the_exact_pending_match(identity_pro
         assert "Sent to Intervention" in await page()
         assert f"/intervention?search=match:{first.id}" in await page()
         s.add(second)
+        await s.flush()
+        # The later match only makes the legacy link ambiguous once the search includes it.
+        assert f"/intervention?search=match:{first.id}" in await page()
+        log.updated_at = second.created_at
         await s.flush()
         assert "Review match" not in await page()
         log.details = {**details, "pending_match_id": second.id}
