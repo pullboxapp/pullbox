@@ -51,6 +51,45 @@ the catalog count and `library_issue_count` counts issue records. On Issues,
 `catalog_page_count` is independent of `files[].page_count`. File paths and
 checksums are not part of these responses.
 
+## Dashboard, Pull List and What's New
+
+These GETs require `read`. They do not change monitoring, trigger searches,
+probe providers or refresh feeds. They return no personal reading history,
+download links, raw provider payloads, local paths or action tokens.
+
+| Path | Result |
+| --- | --- |
+| `/dashboard` | Library counts, active downloads, pending decisions, near-term release risk, health alerts, review and search counts, ranked priority signals and computation time. No parameters. |
+| `/pull-list` | Series and issue counts with library-wide `summary` totals. `total` counts only matching series. |
+| `/whats-new` | Grouped cached releases, matching local series and issue IDs when known, issue state and cache freshness. |
+
+Both lists accept `limit` (default 25, maximum 100), `offset` (default 0),
+`q` and `sort`. Prefix a sort with `-` for descending order. Filtering and
+grouping apply before pagination.
+
+**Pull List:** `filter` accepts `monitored` (default), `wanted`, `complete`,
+`paused`, `review` or `arcs`. Review and arc demand can include paused
+series. Search matches literal text in titles, sort titles and start years.
+Sort by `title` (default), `owned`, `wanted`, `downloading`, `total`,
+`progress` or `status`. Ownership counts distinct issues with registered
+files, not copies. Completion uses the monitored issue total in the summary
+and the individual series total on each row.
+
+**What's New:** `window=current` (default) returns the newest cached
+This Week feed. Supply `date=YYYY-MM-DD` for a specific cached feed.
+`window=upcoming` returns all Coming Soon weeks; use a date from `weeks`
+to select one. An issue's own Store date can differ from its week's date.
+Use `publisher` for an exact case-insensitive publisher name. Sort by
+`release` (default), `date`, `issue`, `publisher`, `pulls`, `rating`, `price`
+or `variants`. A search can match a grouped variant title.
+
+The requested window never silently switches. `cache.status` is `fresh`,
+`stale` (still readable) or `missing` (empty page). A missing upcoming
+week in an existing feed returns an empty page with the feed's actual status.
+LOCG listing IDs are strings, separate from numeric Pullbox IDs. A series
+match alone does not establish issue ownership. Later printings and
+variant-only listings are not marked owned based on the original issue.
+
 ## Personal reading
 
 Reading uses the key owner's browser reader data, never a supplied user ID.

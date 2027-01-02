@@ -21,6 +21,7 @@ from pullbox.api.v2.imports import router as import_router
 from pullbox.api.v2.library import router as library_router
 from pullbox.api.v2.metadata_editor import router as editor_router
 from pullbox.api.v2.metadata_workflows import router as workflows_router
+from pullbox.api.v2.overviews import router as overviews_router
 from pullbox.api.v2.post_processing import router as processing_router
 from pullbox.api.v2.post_processing_reads import router as processing_reads_router
 from pullbox.api.v2.provider_discovery import router as discovery_router
@@ -113,4 +114,5 @@ v2_router.include_router(library_router)
 v2_router.include_router(activity_router)
 v2_router.include_router(system_router)
 v2_router.include_router(reading_router)
+v2_router.include_router(overviews_router)
 INTEGRATIONS = integration_contract(v2_router)

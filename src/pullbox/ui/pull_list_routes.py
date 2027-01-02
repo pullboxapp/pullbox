@@ -3,14 +3,12 @@
 import json
 from collections.abc import Callable, Mapping
 from typing import Annotated
-from typing import cast as typing_cast
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import ColumnElement, String, and_, asc, case, cast, desc, func, or_, select
-from sqlalchemy.orm import joinedload
+from sqlalchemy import select
 from starlette.responses import Response
 
 from pullbox.api.deps import AuthenticatedUser, DbSession
@@ -20,32 +18,16 @@ from pullbox.models.series import Series
 from pullbox.services.pull_list import (
     ResumeChangedError,
     confirm_resume,
-    issue_counts,
     resume_impact,
 )
+from pullbox.services.pull_list_page import PULL_LIST_FILTERS as _PULL_LIST_FILTERS
+from pullbox.services.pull_list_page import PULL_LIST_SORTS as _PULL_LIST_SORTS
+from pullbox.services.pull_list_page import load_pull_list
 from pullbox.services.series_interest import active_watches
 from pullbox.services.whats_new_actions import local_release_series
 from pullbox.ui.pull_list_attention import load_attention
 
 router = APIRouter()
-
-_PULL_LIST_FILTERS = {"wanted", "complete", "paused", "review", "arcs"}
-_PULL_LIST_SORTS = {
-    "title",
-    "-title",
-    "owned",
-    "-owned",
-    "wanted",
-    "-wanted",
-    "downloading",
-    "-downloading",
-    "total",
-    "-total",
-    "progress",
-    "-progress",
-    "status",
-    "-status",
-}
 
 _GetTemplates = Callable[[], Jinja2Templates]
 _BuildContext = Callable[..., dict[str, object]]
@@ -96,243 +78,42 @@ async def pull_list(
     search_query = (search or "").strip()
     sort_value = sort if sort in _PULL_LIST_SORTS else "title"
 
-    issue_counts_sq = issue_counts()
-
-    counts_join = Series.__table__.outerjoin(
-        issue_counts_sq,
-        issue_counts_sq.c.series_id == Series.id,
+    summary, total, rows = await load_pull_list(
+        session,
+        filter_value=filter_value,
+        search_query=search_query,
+        sort_value=sort_value,
+        offset=(page - 1) * per_page,
+        per_page=per_page,
+        clamp_page=True,
+        literal_search=False,
     )
-
-    (
-        monitored_total,
-        paused_total,
-        wanted_series_total,
-        wanted_issue_total,
-        downloading_series_total,
-        owned_issue_total,
-        monitored_issue_total,
-        review_total,
-        arc_total,
-        review_arc_total,
-    ) = (
-        await session.execute(
-            select(
-                func.coalesce(
-                    func.sum(case((Series.monitored.is_(True), 1), else_=0)),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(case((Series.monitored.is_(False), 1), else_=0)),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                and_(
-                                    Series.monitored.is_(True),
-                                    func.coalesce(issue_counts_sq.c.wanted_count, 0) > 0,
-                                ),
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                Series.monitored.is_(True),
-                                func.coalesce(issue_counts_sq.c.wanted_count, 0),
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                func.coalesce(issue_counts_sq.c.downloading_count, 0) > 0,
-                                1,
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                Series.monitored.is_(True),
-                                func.coalesce(issue_counts_sq.c.owned_count, 0),
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(
-                    func.sum(
-                        case(
-                            (
-                                Series.monitored.is_(True),
-                                func.coalesce(issue_counts_sq.c.total_issues, 0),
-                            ),
-                            else_=0,
-                        )
-                    ),
-                    0,
-                ),
-                func.coalesce(func.sum(issue_counts_sq.c.review_count), 0),
-                func.coalesce(func.sum(issue_counts_sq.c.arc_count), 0),
-                func.coalesce(func.sum(issue_counts_sq.c.review_arc_count), 0),
-            ).select_from(counts_join)
-        )
-    ).one()
-
-    # Pending work and monitored arcs remain visible even if the series is paused.
-    filters: list[ColumnElement[bool]] = []
-    if filter_value == "review":
-        filters.append(issue_counts_sq.c.review_count > 0)
-    elif filter_value == "arcs":
-        filters.append(issue_counts_sq.c.arc_count > 0)
-    else:
-        filters.append(Series.monitored.is_(filter_value != "paused"))
-    if search_query:
-        search_term = f"%{search_query}%"
-        filters.append(
-            or_(
-                Series.title.ilike(search_term),
-                Series.sort_title.ilike(search_term),
-                cast(Series.year_start, String).ilike(search_term),
-            )
-        )
-    if filter_value == "wanted":
-        filters.append(func.coalesce(issue_counts_sq.c.wanted_count, 0) > 0)
-    elif filter_value == "complete":
-        filters.extend(
-            [
-                func.coalesce(issue_counts_sq.c.total_issues, 0) > 0,
-                func.coalesce(issue_counts_sq.c.owned_count, 0)
-                >= func.coalesce(issue_counts_sq.c.total_issues, 0),
-            ]
-        )
-
-    total = (
-        await session.execute(
-            select(func.count(Series.id)).select_from(counts_join).where(*filters)
-        )
-    ).scalar_one()
     total_pages = max(1, (total + per_page - 1) // per_page)
     page = min(page, total_pages)
-    offset = (page - 1) * per_page
-    progress_sort = case(
-        (
-            func.coalesce(issue_counts_sq.c.total_issues, 0) > 0,
-            (func.coalesce(issue_counts_sq.c.owned_count, 0) * 1.0)
-            / func.coalesce(issue_counts_sq.c.total_issues, 1),
-        ),
-        else_=0.0,
-    )
-    status_sort = case((Series.monitored.is_(True), 0), else_=1)
-    sort_map = {
-        "title": typing_cast("ColumnElement[object]", Series.sort_title),
-        "owned": typing_cast(
-            "ColumnElement[object]",
-            func.coalesce(issue_counts_sq.c.owned_count, 0),
-        ),
-        "wanted": typing_cast(
-            "ColumnElement[object]",
-            func.coalesce(issue_counts_sq.c.wanted_count, 0),
-        ),
-        "downloading": typing_cast(
-            "ColumnElement[object]",
-            func.coalesce(issue_counts_sq.c.downloading_count, 0),
-        ),
-        "total": typing_cast(
-            "ColumnElement[object]",
-            func.coalesce(issue_counts_sq.c.total_issues, 0),
-        ),
-        "progress": typing_cast("ColumnElement[object]", progress_sort),
-        "status": typing_cast("ColumnElement[object]", status_sort),
-    }
-    sort_field = sort_value.lstrip("-")
-    primary_sort = sort_map.get(sort_field, typing_cast("ColumnElement[object]", Series.sort_title))
-    order_clause = desc(primary_sort) if sort_value.startswith("-") else asc(primary_sort)
-
-    result = await session.execute(
-        select(
-            Series,
-            func.coalesce(issue_counts_sq.c.owned_count, 0).label("owned_count"),
-            func.coalesce(issue_counts_sq.c.wanted_count, 0).label("wanted_count"),
-            func.coalesce(issue_counts_sq.c.downloading_count, 0).label("downloading_count"),
-            func.coalesce(issue_counts_sq.c.searchable_count, 0).label("searchable_count"),
-            func.coalesce(issue_counts_sq.c.due_count, 0).label("due_count"),
-            func.coalesce(issue_counts_sq.c.review_count, 0).label("review_count"),
-            func.coalesce(issue_counts_sq.c.arc_count, 0).label("arc_count"),
-            func.coalesce(issue_counts_sq.c.total_issues, 0).label("total_issues"),
-        )
-        .options(joinedload(Series.publisher))
-        .outerjoin(issue_counts_sq, issue_counts_sq.c.series_id == Series.id)
-        .where(*filters)
-        .order_by(order_clause, Series.sort_title.asc(), Series.id.asc())
-        .limit(per_page)
-        .offset(offset)
-    )
-
     pull_data = []
-    rows = result.all()
     attention = await load_attention(
-        session, {r[0].id for r in rows if r.review_count or r.arc_count}
+        session, {r.series.id for r in rows if r.review_count or r.arc_count}
     )
     for row in rows:
-        series = row[0]
-        owned = int(row.owned_count or 0)
-        wanted = int(row.wanted_count or 0)
-        downloading = int(row.downloading_count or 0)
-        total_series_issues = int(row.total_issues or 0)
-        completion_pct = (
-            round((owned / total_series_issues) * 100) if total_series_issues > 0 else 0
-        )
         pull_data.append(
             {
-                "series": series,
-                "owned_count": owned,
-                "wanted_count": wanted,
-                "downloading_count": downloading,
-                "searchable_count": row.searchable_count,
-                "due_count": row.due_count,
-                "review_count": row.review_count,
-                "arc_count": row.arc_count,
-                "attention": attention.get(series.id),
-                "total_issues": total_series_issues,
-                "completion_pct": completion_pct,
+                **row._asdict(),
+                "attention": attention.get(row.series.id),
+                "completion_pct": row.completion_pct,
             }
         )
 
-    tracked_series_total = int(monitored_total or 0) + int(paused_total or 0)
-    completion_pct = (
-        round((int(owned_issue_total or 0) / int(monitored_issue_total or 0)) * 100)
-        if int(monitored_issue_total or 0) > 0
-        else 0
-    )
-    max_series_metric = max(tracked_series_total, 1)
-    max_monitored_issue_metric = max(int(monitored_issue_total or 0), 1)
+    tracked = max(summary.monitored_series + summary.paused_series, 1)
     pull_metrics = {
-        "monitored_series": int(monitored_total or 0),
-        "paused_series": int(paused_total or 0),
-        "wanted_series": int(wanted_series_total or 0),
-        "total_wanted": int(wanted_issue_total or 0),
-        "downloading_series": int(downloading_series_total or 0),
-        "completion_pct": completion_pct,
-        "wanted_ratio": min(int(wanted_issue_total or 0) / max_monitored_issue_metric, 1.0),
-        "downloading_ratio": min(int(downloading_series_total or 0) / max_series_metric, 1.0),
-        "paused_ratio": min(int(paused_total or 0) / max_series_metric, 1.0),
+        "monitored_series": summary.monitored_series,
+        "paused_series": summary.paused_series,
+        "wanted_series": summary.wanted_series,
+        "total_wanted": summary.total_wanted,
+        "downloading_series": summary.downloading_series,
+        "completion_pct": summary.completion_pct,
+        "wanted_ratio": min(summary.total_wanted / max(summary.monitored_issues, 1), 1.0),
+        "downloading_ratio": min(summary.downloading_series / tracked, 1.0),
+        "paused_ratio": min(summary.paused_series / tracked, 1.0),
     }
     pull_list_return_url = "/pull-list?" + urlencode(
         {
@@ -350,9 +131,9 @@ async def pull_list(
         request,
         user,
         pull_data=pull_data,
-        review_total=review_total,
-        arc_total=arc_total,
-        review_arc_total=review_arc_total,
+        review_total=summary.review_total,
+        arc_total=summary.arc_total,
+        review_arc_total=summary.review_arc_total,
         pull_metrics=pull_metrics,
         total=total,
         page=page,
