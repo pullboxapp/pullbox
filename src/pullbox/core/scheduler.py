@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Literal
@@ -412,27 +411,15 @@ class PullboxScheduler:
         """Return summary info for all scheduled jobs."""
         return build_job_summaries(self._visible_jobs())
 
-    def get_scheduled_tasks(
-        self,
-        *,
-        include_schedule: bool = False,
-        persisted: dict[str, TaskStats] | None = None,
-    ) -> list[dict[str, Any]]:
-        """Return a snapshot without changing the live scheduler's statistics."""
-        jobs = self._visible_jobs()
-        stats = self._task_stats
-        if persisted:
-            stats = {key: replace(value) for key, value in stats.items()}
-            for key, saved in persisted.items():
-                merge_stats_into(stats.setdefault(key, TaskStats()), saved)
+    def get_scheduled_tasks(self) -> list[dict[str, Any]]:
+        """Return detailed info for all scheduled tasks for the UI."""
         tasks = build_scheduled_task_views(
-            jobs,
-            task_stats=stats,
+            self._visible_jobs(),
+            task_stats=self._task_stats,
             display_names=self._display_names,
             running_counts=self._running_counts,
             queued_task_ids=self._manual_queue_set,
             manual_queue_position=self._manual_queue_position,
-            include_schedule=include_schedule,
         )
         continuations = {
             job.id: job.next_run_time

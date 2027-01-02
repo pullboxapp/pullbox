@@ -188,11 +188,7 @@ def _require_decision(
 
 @asynccontextmanager
 async def source_arc_add_transaction(
-    session: AsyncSession,
-    preview: StoryArcCatalogPreview,
-    decision: ArcCatalogAdd,
-    *,
-    logical_only: bool = False,
+    session: AsyncSession, preview: StoryArcCatalogPreview, decision: ArcCatalogAdd
 ) -> AsyncIterator[ArcCommandResult]:
     """Commit one graph only after the caller has successfully built its response."""
     _require_decision(session, preview, decision)
@@ -200,8 +196,6 @@ async def source_arc_add_transaction(
         defaults = await load_story_arc_file_defaults(session)
         if defaults.fingerprint != decision.file_defaults_fingerprint:
             raise StoryArcCatalogError("file_defaults_changed", "Review current file defaults")
-        if logical_only:
-            defaults = defaults.model_copy(update={"enabled": False})
         arc = await catalog_writer(preview).add(
             session,
             preview,

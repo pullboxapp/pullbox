@@ -1,4 +1,4 @@
-"""Public read models for library activity, monitoring and release discovery."""
+"""Public read models for the Pull List and cached releases."""
 
 from datetime import date as calendar_date
 from datetime import datetime
@@ -15,56 +15,6 @@ from pullbox.services.whats_new_listing import RELEASE_SORTS
 
 class _Projection(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-
-
-class LibraryCounts(_Projection):
-    total: int
-    owned: int
-    monitored: int
-    monitored_owned: int
-    wanted: int
-    active: int
-    checks: int
-    size_bytes: int
-    new_files: int
-
-
-class LivePulse(_Projection):
-    active_downloads: int
-    pending_decisions: int
-    next_72h_risk: int
-    health_alerts: int
-
-
-class PrioritySignal(_Projection):
-    key: str
-    state: str
-    score: int
-
-
-class ReviewCounts(_Projection):
-    pending_matches: int
-    suggestions: int
-    unmatched_backlog: int
-    total: int
-
-
-class SearchCounts(_Projection):
-    searches: int
-    matched_results: int
-    results_found: int
-    grabbed: int
-    queued: int
-
-
-class DashboardOverview(_Projection):
-    freshness: datetime
-    is_first_run: bool
-    library: LibraryCounts
-    live_pulse: LivePulse
-    priorities: list[PrioritySignal]
-    review_debt: ReviewCounts
-    search_yield: SearchCounts
 
 
 class _ListQuery(Page):

@@ -243,22 +243,8 @@ async def assign_native_issue(
     issue_id: int,
     token: str,
     actor_id: int,
-    *,
-    select_file: bool = True,
-    follow_up: bool = False,
 ) -> ImportedFile:
-    job, parent, file, series, namespace = await native_review_context(
-        session, job_id, file_id, follow_up=follow_up
-    )
-    if follow_up and (
-        select_file
-        or file.status != ImportedFileStatus.NO_MATCH
-        or file.include_in_import
-        or file.matched_issue_id is not None
-        or file.matched_issue_cv_id is not None
-        or file.library_file_id is not None
-    ):
-        raise ValidationError("Only an unmatched file may be staged for Follow-up.")
+    job, parent, file, series, namespace = await native_review_context(session, job_id, file_id)
     issue = await session.get(Issue, issue_id)
     if issue is None or issue.series_id != series.id:
         raise ValidationError("The chosen issue does not belong to this verified library series.")
@@ -273,8 +259,7 @@ async def assign_native_issue(
         update(ImportJob)
         .where(
             ImportJob.id == job_id,
-            ImportJob.status
-            == (ImportJobStatus.COMPLETED if follow_up else ImportJobStatus.REVIEW),
+            ImportJob.status == ImportJobStatus.REVIEW,
             ImportJob.control_request == ImportControlRequest.NONE,
             ImportJob.archived_at.is_(None),
             ImportJob.progress_revision == job.progress_revision,
@@ -319,8 +304,6 @@ async def assign_native_issue(
         summary,
         issue_cv_id=issue.comicvine_id,
         method="library_review" if choice.scope["selection"] else f"{namespace.value}_id",
-        select_file=select_file,
-        stage_follow_up=follow_up,
     )
     if choice.scope["selection"]:
         result.diagnostics = {

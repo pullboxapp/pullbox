@@ -6,9 +6,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from pullbox.api.deps import DbSession
 from pullbox.api.v2.catalog import read
-from pullbox.api.v2.contracts import Input
 from pullbox.schemas.api_overviews import (
-    DashboardOverview,
     PullListPage,
     PullQuery,
     PullSeries,
@@ -17,7 +15,6 @@ from pullbox.schemas.api_overviews import (
     ReleaseQuery,
 )
 from pullbox.services.api_releases import cached_releases
-from pullbox.services.dashboard_intelligence_service import DashboardIntelligenceService
 from pullbox.services.pull_list_page import load_pull_list
 
 
@@ -26,12 +23,6 @@ def _no_store(response: Response) -> None:
 
 
 router = APIRouter(dependencies=[Depends(read), Depends(_no_store)])
-
-
-async def dashboard(session: DbSession, query: Annotated[Input, Query()]) -> DashboardOverview:
-    """Return dashboard counts and signals without recording rollups or personal activity."""
-    view = await DashboardIntelligenceService(session).build_dashboard(allow_rollup_refresh=False)
-    return DashboardOverview.model_validate(view)
 
 
 @router.get("/pull-list", openapi_extra=read.schema)

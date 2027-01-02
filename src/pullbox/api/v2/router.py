@@ -14,7 +14,7 @@ from pullbox.api.v2.contracts import ERRORS, PREFIX
 from pullbox.api.v2.overviews import router as overviews_router
 from pullbox.api.v2.reading import router as reading_router
 from pullbox.api.v2.system import router as system_router
-from pullbox.core.api_keys import PUBLIC_SCOPES, ApiScope, PublicScope
+from pullbox.core.api_keys import ApiScope
 from pullbox.schemas.library import LibraryStats
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.library_service import LibraryService
@@ -24,7 +24,7 @@ authenticated = Require()
 
 class Capabilities(BaseModel):
     version: Literal["v2"] = "v2"
-    scopes: tuple[PublicScope, ...]
+    scopes: tuple[ApiScope, ...]
     operations: list[str]
 
 
@@ -38,7 +38,7 @@ def integration_contract(router: APIRouter) -> dict[str, frozenset[ApiScope]]:
         declared = (route.openapi_extra or {}).get("x-required-scopes")
         if not route.methods or len(rules) != 1 or declared != rules[0].schema["x-required-scopes"]:
             raise RuntimeError(f"Missing or inconsistent API v2 permissions: {route.path}")
-        if not set(rules[0].scopes).issubset(PUBLIC_SCOPES):
+        if not set(rules[0].scopes).issubset(ApiScope):
             raise RuntimeError(f"Unsupported API permissions: {route.path}")
         for method in sorted(route.methods):
             grants[f"{method} {route.path}"] = frozenset(rules[0].scopes)

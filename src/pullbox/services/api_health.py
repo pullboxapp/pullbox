@@ -6,15 +6,12 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pullbox.core.exceptions import NotFoundError, ValidationError
 from pullbox.models.direct_acquisition import DirectArtifactHostKind
 from pullbox.models.health import (
-    HealthCheckResult,
     HealthCurrentStatus,
-    HealthIncident,
     HealthStatus,
 )
-from pullbox.schemas.api_system import HealthOverview, Incident, Observation
+from pullbox.schemas.api_system import HealthOverview, Observation
 from pullbox.schemas.health import HealthComponentDetail
 from pullbox.services.health_metadata import SOURCE_LABELS
 from pullbox.services.health_signals import (
@@ -22,7 +19,6 @@ from pullbox.services.health_signals import (
     Signal,
     current_summary,
     overall_status,
-    parse_health_details,
 )
 
 # Some check names are generated from operator-defined paths and display names.
@@ -74,13 +70,6 @@ _CHECKS = {
 }
 
 
-def require_component(component: str, subject_key: str | None = None) -> None:
-    if component not in HEALTH_COMPONENT_ORDER:
-        raise NotFoundError("HealthComponent", component)
-    if subject_key is not None and _subject(component, subject_key) is None:
-        raise ValidationError("Use a subject key returned for this Health component.")
-
-
 def _subject(component: str, key: str | None) -> str | None:
     if not key:
         return None
@@ -108,16 +97,8 @@ def _time(value: object) -> datetime | None:
     return None
 
 
-def observation(
-    row: HealthCurrentStatus | HealthCheckResult,
-    summary: HealthComponentDetail | None = None,
-) -> Observation:
-    if isinstance(row, HealthCurrentStatus) and row.is_summary:
-        summary = summary or current_summary(row)
-        status, details = summary.status, summary.details
-    else:
-        status, details = row.status, parse_health_details(row.details_json)
-    details = details or {}
+def observation(row: HealthCurrentStatus, summary: HealthComponentDetail) -> Observation:
+    details = summary.details or {}
     state = details.get("state")
     return Observation(
         id=row.id,
@@ -125,28 +106,12 @@ def observation(
         check=row.check_name if row.check_name in _CHECKS else None,
         subject_key=_subject(row.component, row.subject_key),
         is_summary=row.is_summary,
-        status=status,
+        status=summary.status,
         signal=Signal(state) if isinstance(state, str) and state in Signal else None,
         checked_at=row.checked_at,
         response_time_ms=row.response_time_ms,
         observed_at=_time(details.get("observed_at")),
         resume_at=_time(details.get("resume_at")),
-    )
-
-
-def incident(row: HealthIncident) -> Incident:
-    return Incident(
-        id=row.id,
-        component=row.component,
-        check=row.check_name if row.check_name in _CHECKS else None,
-        subject_key=_subject(row.component, row.subject_key),
-        is_summary=row.is_summary,
-        status=row.status,
-        first_seen_at=row.first_seen_at,
-        last_seen_at=row.last_seen_at,
-        resolved_at=row.resolved_at,
-        occurrence_count=row.occurrence_count,
-        last_response_time_ms=row.last_response_time_ms,
     )
 
 

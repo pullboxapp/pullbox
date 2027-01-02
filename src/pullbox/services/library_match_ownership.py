@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
@@ -53,9 +52,6 @@ class InspectedFile:
     registration: tuple[object, ...]
     signature: dict[str, int | str]
     digest: str
-
-
-type ReviewGuard = Callable[[LibraryFile, Issue, InspectedFile], Awaitable[None]]
 
 
 def _registration(file: LibraryFile) -> tuple[object, ...]:
@@ -219,8 +215,6 @@ async def claim_file(
     issue: Issue,
     inspected: InspectedFile,
     confidence: MatchConfidence,
-    *,
-    review_guard: ReviewGuard | None = None,
 ) -> None:
     """A second request must observe the first request's link, even with a warm identity map."""
     sid = issue.series_id
@@ -238,9 +232,6 @@ async def claim_file(
     await check_selection(
         session, current, selected, inspected, manual=confidence == MatchConfidence.MANUAL
     )
-    # Validate a reviewed decision against the locked rows, before changing ownership.
-    if review_guard is not None:
-        await review_guard(current, selected, inspected)
     if await asyncio.to_thread(_check_path, current, await _roots(session)) != inspected.signature:
         raise ValidationError(STALE)
     current.issue_id = selected.id

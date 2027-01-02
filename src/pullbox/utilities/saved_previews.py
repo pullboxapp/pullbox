@@ -18,7 +18,6 @@ from pullbox.utilities.models import ItemState, JobState, JobType, UtilityJob, U
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from sqlalchemy import Select
     from sqlalchemy.ext.asyncio import AsyncSession
 
 Result = Literal["all", "ready", "review", "applied"]
@@ -66,19 +65,16 @@ class Analysis:
             name,
         )
 
-    def owned_query(self, owner: int) -> Select[UtilityJob]:
-        return select(UtilityJob).where(
+    async def find(
+        self, db: AsyncSession, owner: int, job_id: str | None = None, *, lock: bool = False
+    ) -> UtilityJob | None:
+        stmt = select(UtilityJob).where(
             UtilityJob.job_type == self.job_type,
             _CONFIG["preview_owner"].as_integer() == owner,
             _CONFIG["preview_kind"].as_string() == self.kind,
             _CONFIG["preview_version"].as_integer() == _VERSION,
             _CONFIG["mode"].as_string() == "preview",
         )
-
-    async def find(
-        self, db: AsyncSession, owner: int, job_id: str | None = None, *, lock: bool = False
-    ) -> UtilityJob | None:
-        stmt = self.owned_query(owner)
         if job_id is not None:
             stmt = stmt.where(UtilityJob.id == job_id)
         if lock:

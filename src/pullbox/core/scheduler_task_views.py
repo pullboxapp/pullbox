@@ -4,9 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-untyped]
-from apscheduler.triggers.interval import IntervalTrigger  # type: ignore[import-untyped]
-
 from pullbox.core.scheduler_stats import TaskStats
 
 if TYPE_CHECKING:
@@ -26,18 +23,6 @@ def build_job_summaries(jobs: Iterable[Any]) -> list[dict[str, str]]:
     ]
 
 
-def _schedule(trigger: object) -> dict[str, Any]:
-    """Report effective trigger settings, not decorator defaults or job arguments."""
-    if isinstance(trigger, IntervalTrigger):
-        return {"interval_seconds": int(trigger.interval.total_seconds())}
-    if isinstance(trigger, CronTrigger):
-        return {
-            "cron": {field.name: str(field) for field in trigger.fields},
-            "timezone": str(trigger.timezone),
-        }
-    return {}
-
-
 def build_scheduled_task_views(
     jobs: Iterable[Any],
     *,
@@ -46,7 +31,6 @@ def build_scheduled_task_views(
     running_counts: Mapping[str, int],
     queued_task_ids: Set[str],
     manual_queue_position: Callable[[str], int | None],
-    include_schedule: bool = False,
 ) -> list[dict[str, Any]]:
     """Return detailed scheduled task rows for the UI."""
     tasks: list[dict[str, Any]] = []
@@ -60,7 +44,6 @@ def build_scheduled_task_views(
                 "task_id": job.id,
                 "name": display_names.get(job.id, job.id.replace("_", " ").title()),
                 "interval": str(job.trigger),
-                **({"schedule": _schedule(job.trigger)} if include_schedule else {}),
                 "next_run_time": next_run_time.isoformat() if next_run_time else None,
                 "last_execution": stats.last_execution,
                 "last_duration_seconds": stats.last_duration_seconds,

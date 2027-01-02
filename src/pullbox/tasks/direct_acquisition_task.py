@@ -123,23 +123,6 @@ class DirectAcquisitionRunner:
                 initial_source=initial_source,
             )
 
-    async def apply_reviewed(
-        self,
-        acquisition_id: int,
-        claim: Callable[[], Awaitable[int | None]],
-    ) -> bool:
-        """Commit a local stop or launch the sole approved artifact while idle."""
-        async with self._lock:
-            if any(
-                key[0] == acquisition_id and not run.task.done()
-                for key, run in self._active.items()
-            ):
-                return False
-            artifact_id = await claim()
-            if artifact_id is not None:
-                self._start_locked(acquisition_id, artifact_id, initial_source=None)
-            return True
-
     async def cancel(self, acquisition_id: int) -> bool:
         """Signal cooperative cancellation for an active direct acquisition."""
         async with self._lock:
@@ -442,16 +425,6 @@ class DirectAcquisitionRunner:
         if current is not None and not current.task.done():
             return False
         await self._mark_queued(acquisition_id, artifact_id)
-        return self._start_locked(acquisition_id, artifact_id, initial_source=initial_source)
-
-    def _start_locked(
-        self,
-        acquisition_id: int,
-        artifact_id: int,
-        *,
-        initial_source: HostResolutionRequest | None,
-    ) -> bool:
-        key = (acquisition_id, artifact_id)
         cancel_event = asyncio.Event()
         task = asyncio.create_task(
             self._run(

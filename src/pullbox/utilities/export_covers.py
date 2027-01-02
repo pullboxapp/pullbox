@@ -57,12 +57,7 @@ async def _cover_evidence(
 
 
 async def cover_rows(
-    session: AsyncSession,
-    ids: set[int],
-    files: list[LibraryFile],
-    *,
-    include_variants: bool,
-    include_registry: bool = False,
+    session: AsyncSession, ids: set[int], files: list[LibraryFile], *, include_variants: bool
 ) -> tuple[dict[int, list[Cover]], dict[int, Cover]]:
     choices: dict[int, Cover] = {}
     variants: dict[int, list[Cover]] = defaultdict(list)
@@ -154,23 +149,6 @@ async def cover_rows(
                     "credits": [],
                     "identifiers": [],
                 }
-                if include_registry:
-                    current = matched.get(v.id)
-                    exported[v.id].update(
-                        id=v.id,
-                        primary=v.variant_key == "primary",
-                        listings=[
-                            {
-                                "provider": row.provider,
-                                "source": row.source,
-                                "external_id": row.external_id,
-                                "name": row.name,
-                                "designation": row.designation,
-                                "has_image_reference": bool(row.image_url),
-                            }
-                            for row in (current.rows if current else ())
-                        ],
-                    )
                 variants[iid].append(exported[v.id])
         if exported:
             await _cover_evidence(session, sources, exported)

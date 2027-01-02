@@ -34,8 +34,7 @@ async def source_series_add_transaction(
     *,
     library_root_id: int | None,
     search_on_add: bool,
-    event_bus: EventBus | None,
-    create_folder: bool = True,
+    event_bus: EventBus,
     before_adopt: Callable[[], Awaitable[None]] | None = None,
     expected_existing_series_id: int | None = None,
 ) -> AsyncIterator[SeriesAdoptionResult]:
@@ -79,9 +78,7 @@ async def source_series_add_transaction(
                             session, series, result.snapshot
                         ),
                     )
-                if library_root_id is not None and not create_folder:
-                    series.preferred_library_root_id = library_root_id
-                elif library_root_id is not None:
+                if library_root_id is not None:
                     folder = await SeriesService._create_series_folder(
                         session,
                         series,
@@ -101,7 +98,7 @@ async def source_series_add_transaction(
         if folder is not None:
             rollback_series_folder_creation(folder)
         raise
-    if result.created and event_bus is not None:
+    if result.created:
         await event_bus.emit(
             SeriesAdded(series_id=result.series.id, comicvine_id=result.series.comicvine_id)
         )

@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pullbox.core.api_keys import (
     API_KEY_PREFIX,
     ApiScope,
-    PublicScope,
     api_key_expiration_is_before_today,
     checked_grants,
     hash_api_key,
@@ -34,7 +33,7 @@ BCRYPT_ROUNDS = 12
 class ApiPrincipal:
     user_id: int
     key_id: int
-    scopes: tuple[PublicScope, ...]
+    scopes: tuple[ApiScope, ...]
 
 
 class AuthService:

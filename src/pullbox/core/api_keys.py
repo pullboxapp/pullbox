@@ -6,7 +6,6 @@ import hashlib
 import hmac
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal, get_args
 
 from pullbox.core.config_resolver import get_application_secret
 
@@ -24,27 +23,18 @@ class ApiScope(StrEnum):
     HEALTH = "health:read"
     READING_READ = "reading:read"
     READING_WRITE = "reading:write"
-    # Historical labels referenced by disconnected workflow modules only.
-    METADATA = "metadata:write"
-    ACQUISITION = "acquisition:write"
-    LIBRARY = "library:write"
-    ADMIN = "admin"
 
 
-PublicScope = Literal[ApiScope.READ, ApiScope.HEALTH, ApiScope.READING_READ, ApiScope.READING_WRITE]
-PUBLIC_SCOPES: tuple[PublicScope, ...] = get_args(PublicScope)
-
-
-def checked_grants(values: object) -> tuple[PublicScope, ...]:
+def checked_grants(values: object) -> tuple[ApiScope, ...]:
     if not isinstance(values, list) or not values:
         raise ValueError("Choose at least one permission.")
-    if any(not isinstance(v, str) or v not in PUBLIC_SCOPES for v in values):
+    if any(not isinstance(v, str) or v not in ApiScope for v in values):
         raise ValueError("Unsupported permission.")
     if len(set(values)) != len(values):
         raise ValueError("Choose each permission once.")
     if ApiScope.READING_WRITE in values and ApiScope.READING_READ not in values:
         raise ValueError("Updating reading activity also requires reading access.")
-    return tuple(next(scope for scope in PUBLIC_SCOPES if scope == v) for v in values)
+    return tuple(ApiScope(v) for v in values)
 
 
 def hash_api_key(raw_key: str) -> str:

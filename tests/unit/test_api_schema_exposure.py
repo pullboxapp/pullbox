@@ -7,6 +7,7 @@ from fastapi.routing import iter_route_contexts
 
 from pullbox.app import create_app
 from pullbox.config import get_settings
+from pullbox.core.api_keys import ApiScope
 
 LIBRARY = {
     "library/stats",
@@ -20,6 +21,10 @@ LIBRARY = {
     "pull-list",
     "whats-new",
 }
+
+
+def test_permission_vocabulary_matches_the_supported_contract():
+    assert set(ApiScope) == {"library:read", "health:read", "reading:read", "reading:write"}
 
 
 @pytest.mark.parametrize("reader_enabled", [True, False])

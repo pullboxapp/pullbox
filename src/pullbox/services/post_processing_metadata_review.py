@@ -31,8 +31,6 @@ from pullbox.services.post_processing_size_approval import (
 from pullbox.utilities.import_guards import ensure_no_active_import_file_mutation
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
-
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from pullbox.schemas.issue_file_metadata import FileMetadataChoices
@@ -115,11 +113,7 @@ def _check_retained_pair(source: Path, target: Path, expanded: int) -> dict[str,
 
 
 async def queue_download_metadata_review(
-    session: AsyncSession,
-    download: DownloadHistory,
-    body: DownloadMetadataApproval,
-    *,
-    before_queue: Callable[[], Awaitable[None]] | None = None,
+    session: AsyncSession, download: DownloadHistory, body: DownloadMetadataApproval
 ) -> None:
     from pullbox.tasks.download_post_processing_sources import _resolve_local_path
 
@@ -159,8 +153,6 @@ async def queue_download_metadata_review(
             ) from exc
     plan["metadata_review"] = body.model_dump(mode="json")
     plan["library_file_id"] = preview.file_id
-    if before_queue:
-        await before_queue()
     await ensure_no_active_import_file_mutation(session)
     result = await session.execute(
         update(DownloadHistory)

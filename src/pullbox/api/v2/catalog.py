@@ -46,9 +46,6 @@ class SeriesPage(Page):
 
 class IssuePage(Page):
     status: IssueStatus | None = None
-
-
-class AllIssues(IssuePage):
     series_id: int | None = Field(default=None, ge=1, le=2**31 - 1)
 
 
@@ -109,9 +106,11 @@ async def get_series(session: DbSession, series_id: RecordId) -> SeriesDetail:
         raise metadata_conflict() from exc
 
 
-async def _issues(
-    session: AsyncSession, page: IssuePage, series_id: int | None
+@router.get("/issues", openapi_extra=read.schema)
+async def list_issues(
+    session: DbSession, page: Annotated[IssuePage, Query()]
 ) -> PaginatedResponse[IssueSummary]:
+    series_id = page.series_id
     query = (
         select(Issue)
         .options(
@@ -141,19 +140,6 @@ async def _issues(
         query = query.where(Issue.status == page.status)
     rows, total = await select_page(session, query, page)
     return page.result(await issue_summaries(session, rows), total)
-
-
-@router.get("/issues", openapi_extra=read.schema)
-async def list_issues(
-    session: DbSession, page: Annotated[AllIssues, Query()]
-) -> PaginatedResponse[IssueSummary]:
-    return await _issues(session, page, page.series_id)
-
-
-async def series_issues(
-    session: DbSession, series_id: RecordId, page: Annotated[IssuePage, Query()]
-) -> PaginatedResponse[IssueSummary]:
-    return await _issues(session, page, series_id)
 
 
 @router.get("/issues/{issue_id}", openapi_extra=read.schema)

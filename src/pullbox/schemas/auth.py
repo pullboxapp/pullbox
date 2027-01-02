@@ -6,8 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from pullbox.core.api_keys import (
     MAX_API_KEY_NAME_LENGTH,
-    PUBLIC_SCOPES,
-    PublicScope,
+    ApiScope,
     api_key_expiration_is_before_today,
     checked_grants,
     normalize_api_key_name,
@@ -50,11 +49,11 @@ class KeySettings(BaseModel):
 
 class APIKeyCreate(KeySettings):
     model_config = ConfigDict(extra="forbid")
-    scopes: list[PublicScope] = Field(min_length=1, max_length=len(PUBLIC_SCOPES))
+    scopes: list[ApiScope] = Field(min_length=1, max_length=len(ApiScope))
 
     @field_validator("scopes")
     @classmethod
-    def distinct_permissions(cls, values: list[PublicScope]) -> list[PublicScope]:
+    def distinct_permissions(cls, values: list[ApiScope]) -> list[ApiScope]:
         checked_grants(values)
         return values
 

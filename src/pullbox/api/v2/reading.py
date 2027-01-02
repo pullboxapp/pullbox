@@ -2,14 +2,11 @@
 
 from typing import Annotated
 
-import anyio
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Response
 
 from pullbox.api.deps import DbSession
 from pullbox.api.reader_shared import (
-    content_service,
     emit_reader_events,
-    manifest_initial_page,
     state_response,
 )
 from pullbox.api.v2.access import Require
@@ -18,34 +15,17 @@ from pullbox.config import get_settings
 from pullbox.core.api_keys import ApiScope
 from pullbox.core.events import get_event_bus
 from pullbox.core.exceptions import PullboxError
-from pullbox.core.page_sources import PageSourceError
 from pullbox.schemas.api_reading import (
-    ArcPosition,
-    Bookmark,
     Completion,
     IssueReading,
-    Progress,
-    ReadingManifest,
-    SaveArc,
-    SavedProgress,
-    SaveSeries,
-    SeriesPosition,
     ShelfItem,
     ShelfPage,
     WantToRead,
 )
 from pullbox.schemas.pagination import PaginatedResponse
-from pullbox.schemas.reader import ReaderStateMutationResponse, ReaderStoryArcOption
+from pullbox.schemas.reader import ReaderStateMutationResponse
 from pullbox.services import api_reading as reading
 from pullbox.services.auth_service import ApiPrincipal
-from pullbox.services.reader_arc_order import list_reader_arcs
-from pullbox.services.reader_content_service import (
-    ReaderManifest,
-    ReaderWorkerBusyError,
-    ResolvedReaderSource,
-    load_reader_source_record,
-    resolve_reader_source,
-)
 from pullbox.services.reader_state_service import load_reader_state
 from pullbox.services.reading_query_service import (
     list_continue_reading,
@@ -106,85 +86,6 @@ async def issue_state(session: DbSession, key: Reader, issue_id: RecordId) -> Is
     access = await reading.access(session, issue_id)
     state = await load_reader_state(session, user_id=key.user_id, issue_id=issue_id)
     return IssueReading(issue_id=issue_id, readable=access.readable, state=state_response(state))
-
-
-async def _open(
-    request: Request, session: DbSession, issue_id: int, *, describe: bool
-) -> tuple[ResolvedReaderSource, ReaderManifest]:
-    try:
-        record = await load_reader_source_record(session, issue_id, describe=describe)
-        # Do not hold the API key's last-used write or a connection during archive I/O.
-        await session.commit()
-        source = await anyio.to_thread.run_sync(
-            resolve_reader_source, record, abandon_on_cancel=True
-        )
-        manifest = await content_service(request).get_manifest(source)
-    except ReaderWorkerBusyError as exc:
-        raise PullboxError(
-            "The comic reader is busy. Try again shortly.", "READER_BUSY", 503
-        ) from exc
-    except PageSourceError as exc:
-        raise PullboxError(
-            "The comic is not available to read.", "ISSUE_NOT_READABLE", 409
-        ) from exc
-    return source, manifest
-
-
-async def reader_manifest(
-    request: Request, session: DbSession, key: Reader, issue_id: RecordId
-) -> ReadingManifest:
-    source, manifest = await _open(request, session, issue_id, describe=True)
-    state = await load_reader_state(session, user_id=key.user_id, issue_id=issue_id)
-    arcs = await list_reader_arcs(session, issue_id)
-    return ReadingManifest(
-        issue_id=issue_id,
-        series_id=source.series_id,
-        number=source.issue_number,
-        title=manifest.title,
-        subtitle=manifest.subtitle,
-        format=manifest.format,
-        page_count=manifest.page_count,
-        revision=manifest.revision,
-        state=state_response(state),
-        initial_page_index=manifest_initial_page(state, current_page_count=manifest.page_count),
-        reading_arcs=[
-            ReaderStoryArcOption(id=aid, entry_id=eid, name=title) for aid, eid, title in arcs
-        ],
-    )
-
-
-async def series_bookmark(session: DbSession, key: Reader, series_id: RecordId) -> Bookmark:
-    return await reading.bookmark(session, key.user_id, series_id, arc=False)
-
-
-async def arc_bookmark(session: DbSession, key: Reader, arc_id: RecordId) -> Bookmark:
-    return await reading.bookmark(session, key.user_id, arc_id, arc=True)
-
-
-async def set_series_bookmark(
-    session: DbSession, key: Writer, series_id: RecordId, body: SaveSeries
-) -> Bookmark:
-    target = SeriesPosition(series_id=series_id, expected_revision=body.expected_revision)
-    return await reading.save_position(session, key.user_id, body.issue_id, target)
-
-
-async def set_arc_bookmark(
-    session: DbSession, key: Writer, arc_id: RecordId, body: SaveArc
-) -> Bookmark:
-    target = ArcPosition(
-        story_arc_id=arc_id, entry_id=body.entry_id, expected_revision=body.expected_revision
-    )
-    return await reading.save_position(session, key.user_id, body.issue_id, target)
-
-
-async def progress(
-    request: Request, session: DbSession, key: Writer, issue_id: RecordId, body: Progress
-) -> SavedProgress:
-    source, manifest = await _open(request, session, issue_id, describe=False)
-    transition, bookmark = await reading.save_progress(session, key.user_id, source, manifest, body)
-    await session.commit()
-    await emit_reader_events(transition.events, get_event_bus())
-    return SavedProgress(state=state_response(transition.after), bookmark=bookmark)
 
 
 async def _flags(
