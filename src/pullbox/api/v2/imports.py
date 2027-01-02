@@ -66,6 +66,8 @@ async def confirm_import_review(
         action=body.action,
         series_id=body.series_id,
         file_id=body.file_id,
+        library_series_id=body.library_series_id,
+        library_issue_id=body.library_issue_id,
         arc_id=body.arc_id,
         actor=key.user_id,
     )

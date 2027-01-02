@@ -208,6 +208,8 @@ async def assign_native_issue(
     issue_id: int,
     token: str,
     actor_id: int,
+    *,
+    select_file: bool = True,
 ) -> ImportedFile:
     job, parent, file, series, namespace = await native_review_context(session, job_id, file_id)
     issue = await session.get(Issue, issue_id)
@@ -267,6 +269,7 @@ async def assign_native_issue(
         summary,
         issue_cv_id=issue.comicvine_id,
         method="library_review" if choice.scope["selection"] else f"{namespace.value}_id",
+        select_file=select_file,
     )
     if choice.scope["selection"]:
         result.diagnostics = {

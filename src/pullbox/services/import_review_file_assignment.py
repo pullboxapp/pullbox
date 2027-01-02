@@ -178,6 +178,7 @@ async def apply_review_file_assignment(
     *,
     issue_cv_id: int | None,
     method: str,
+    select_file: bool = True,
 ) -> ImportedFile:
     """Apply an already validated choice using the shared duplicate/counter contract."""
     job_id = job.id
@@ -218,7 +219,7 @@ async def apply_review_file_assignment(
     file.matched_issue_cv_id = issue_cv_id
     file.matched_issue_id = issue.id if issue is not None else None
     file.status = ImportedFileStatus.ALREADY_OWNED if owned else ImportedFileStatus.MATCHED
-    file.include_in_import = not owned
+    file.include_in_import = select_file and not owned
     file.match_method = method
     file.match_confidence = "manual"
     file.conflict_group_id = None
@@ -255,7 +256,7 @@ async def apply_review_file_assignment(
             reviewed_target = target_facts(summary.issue_type, summary.title, [])
     file.diagnostics = {
         **diagnostics,
-        "review_selection": not owned,
+        "review_selection": file.include_in_import,
         "target_issue_summary": {
             "provider_id": summary.provider_id,
             "issue_number": summary.issue_number,
@@ -305,10 +306,15 @@ async def apply_review_file_assignment(
             {old_series_id, target.id, *(value.import_series_id for value in other_targets)}
         ),
     )
-    if target.status is ImportSeriesStatus.MATCHED and file.status in {
-        ImportedFileStatus.MATCHED,
-        ImportedFileStatus.CONFIRMED,
-    }:
+    if (
+        select_file
+        and target.status is ImportSeriesStatus.MATCHED
+        and file.status
+        in {
+            ImportedFileStatus.MATCHED,
+            ImportedFileStatus.CONFIRMED,
+        }
+    ):
         target.selected_for_import = True
     for row in (parent, target):
         row.file_count = row.files_total

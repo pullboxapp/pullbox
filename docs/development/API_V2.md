@@ -818,13 +818,16 @@ Lists accept `limit` and `offset`. Job lists support `handling`, `status` and
 `q` (job ID, series, filename, status or source type, not source paths or
 private errors). Child lists support `follow_up_only=true`. Series and files
 also accept `status`; files accept `series_id` for one **staged** group.
-Always use the returned import row IDs, not provider or library IDs.
+Use staged import IDs for `series_id`, `file_id` and `arc_id`. Only fields
+prefixed with `library_` take saved catalog IDs. Never submit provider IDs.
 
 Both POSTs require `read` and `library:write`. Choose one advertised
 `actions` value and POST to `/imports/{job_id}/preview`:
 
 | Action | Additional fields | Effect |
 | --- | --- | --- |
+| `match_series` | `series_id`, `library_series_id` | Link an unmatched group to a verified library series. No file is matched or selected. |
+| `match_file` | `file_id`, `library_issue_id` | Match one unmatched file to a verified issue of its linked series. Leave it unselected. |
 | `select_series` | `series_id`, `selected` | Set a matched group choice without resetting file exclusions. |
 | `select_file` | `file_id`, `selected` | Set one eligible file choice without selecting its parent. |
 | `select_arc` | `arc_id`, `selected` | Select or skip a staged arc and its entries. No merge, materialization or placement. |
@@ -850,6 +853,41 @@ choices. A changed target or expired preview returns HTTP 409; preview again.
 Review never starts a scan or import, changes a match to another issue, writes
 comic files, retries metadata, approves a safety exception, deletes history
 or runs rollback.
+
+### Matching against the saved library
+
+For a folder import in Review, use the same preview and confirmation
+endpoints above. Each action needs its own preview and approval. Matching
+uses the staged scan evidence and saved verified Metron or GCD links. It
+does not reread the archive, contact providers or change any library links.
+
+1. If the group offers `match_series`, find a series with `GET /series?q=Harbor`.
+   Preview the group and the **library** series:
+
+```json
+{"action":"match_series","series_id":17,"library_series_id":304}
+```
+
+Inspect `target_series`, including its verified `provider_ids`, and the
+affected file count. After confirmation the group is a `duplicate`, meaning
+the series already exists in the library. This does not establish ownership.
+
+2. Reload the staged files. For a file offering `match_file`, choose an
+   issue from `GET /series/304/issues` and preview the pair:
+
+```json
+{"action":"match_file","file_id":42,"library_issue_id":812}
+```
+
+Compare the staged file with `target_series`, `target_issue` and
+`target_editions`. A conflicting identity, number or binding, an owned
+or downloading issue, a competing file or a stale decision blocks the
+match. Resolve conflicts and safety holds in Pullbox. Matching never
+reassigns another file or reopens a completed job.
+
+3. After confirmation, use `select_file` with `selected:true` as a separate
+   decision if the file should be imported. Execution still requires its own
+   preview, source verification and approvals.
 
 ## Import activity and file outcomes
 

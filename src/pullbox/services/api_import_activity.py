@@ -60,6 +60,8 @@ _EVENTS = IMPORT_ROOT_SUMMARY_EVENTS | {
     "import_failed",
     "import_retry_created",
     "import_file_dismissed",
+    "import_library_series_matched",
+    "import_library_issue_matched",
     "import_orphan_dismissed",
     "import_matching_completed",
     "import_file_matching_completed",

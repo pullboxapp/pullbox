@@ -10,7 +10,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from pullbox.core.exceptions import NotFoundError
 from pullbox.core.issue_numbers import format_issue_number
-from pullbox.models.import_job import ImportControlRequest
+from pullbox.models.import_job import ImportControlRequest, ImportSourceType
 from pullbox.models.import_job import ImportedFile as File
 from pullbox.models.import_job import ImportedFileStatus as FileStatus
 from pullbox.models.import_job import ImportedSeries as Group
@@ -83,6 +83,38 @@ def editable(job: Job, parent_id: int | None = None) -> bool:
         return False
     scope = deferred_recovery_scope(job)
     return scope is None or parent_id in scope
+
+
+def _can_match(job: Job, group: Group) -> bool:
+    snapshot = job.progress_snapshot or {}
+    return (
+        editable(job, group.id)
+        and job.source_type == ImportSourceType.FILESYSTEM
+        and not job.import_started_at
+        and not job.import_completed_at
+        and not snapshot.get("deferred_recovery")
+        and not snapshot.get("clean_library_adoption")
+        and not (group.diagnostics or {}).get("rematch_pending")
+        and not group.user_selected_cv_id
+    )
+
+
+def unmatched_file(file: File) -> bool:
+    details = file.diagnostics or {}
+    return (
+        file.status == FileStatus.NO_MATCH
+        and not file.include_in_import
+        and not file.library_file_id
+        and not file.matched_issue_id
+        and not file.matched_issue_cv_id
+        and not file.conflict_group_id
+        and not file.duplicate_group_id
+        and not file.duplicate_of_file_id
+        and not details.get("safety_exception")
+        and not details.get("library_adoption")
+        and not details.get("nested_repair")
+        and (details.get("review_source_action") or {}).get("state") not in {"pending", "matching"}
+    )
 
 
 async def job_records(session: AsyncSession, jobs: Sequence[Job]) -> list[ImportRecord]:
@@ -177,6 +209,16 @@ async def series_records(
             actions.append("select_series")
         unmatched = stats.get(FileStatus.NO_MATCH.value, 0)
         if (
+            _can_match(job, g)
+            and g.status == SeriesStatus.NO_MATCH
+            and not g.series_id
+            and not g.selected_for_import
+            and not (g.diagnostics or {}).get("metron_import")
+            and unmatched
+            and unmatched == sum(stats.values())
+        ):
+            actions.append("match_series")
+        if (
             idle(job)
             and job.status == JobStatus.COMPLETED
             and (
@@ -251,6 +293,18 @@ async def file_records(
         actions: list[ReviewAction] = []
         if group and selectable(f, group) and editable(job, group.id):
             actions.append("select_file")
+        if (
+            group
+            and _can_match(job, group)
+            and group.status == SeriesStatus.DUPLICATE
+            and group.series_id
+            and (
+                group.diagnostics.get("manual_library_series")
+                or group.diagnostics.get("metron_import")
+            )
+            and unmatched_file(f)
+        ):
+            actions.append("match_file")
         if (
             group
             and idle(job)

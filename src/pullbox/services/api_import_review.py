@@ -3,6 +3,7 @@
 import hashlib
 import json
 from datetime import UTC, datetime
+from typing import Any
 
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import select, update
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.composition.services import build_import_control_service
 from pullbox.core.config_resolver import get_application_secret
-from pullbox.core.exceptions import PullboxError
+from pullbox.core.exceptions import PullboxError, ValidationError
 from pullbox.models.import_job import ImportedFile as File
 from pullbox.models.import_job import ImportedFileStatus, ImportJobLog, ImportSeriesStatus
 from pullbox.models.import_job import ImportedSeries as Group
@@ -20,6 +21,7 @@ from pullbox.models.story_arc_import import ImportedStoryArc as Arc
 from pullbox.models.story_arc_import import ImportedStoryArcEntry as Entry
 from pullbox.schemas.api_imports import ConfirmReview, ImportReview, ReviewAction, ReviewRequest
 from pullbox.schemas.import_job import OrphanRecoveryDecision
+from pullbox.services import api_import_matches as matches
 from pullbox.services import api_imports as workspace
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_counters import recompute_file_counters
@@ -28,6 +30,8 @@ from pullbox.services.import_orphans import apply_orphan_recovery_decisions
 from pullbox.services.import_story_arc_review import update_import_story_arc_decision
 
 _EFFECTS: dict[ReviewAction, str] = {
+    "match_series": "Link the group to this series. Leave every file unmatched and unselected.",
+    "match_file": "Match only this staged file. Select it separately before importing it.",
     "select_series": "Change this series selection. Keep individual file exclusions.",
     "select_file": "Change only this file choice. Keep the parent series selection.",
     "select_arc": "Change only the staged arc and its chapter choices. No library arc is changed.",
@@ -112,6 +116,10 @@ async def _group_review(
             digest.update(row_digest(member).encode())
             if request.action == "select_series":
                 review.affected_files += int(workspace.chosen(member, group))
+            elif request.action == "match_series":
+                if not workspace.unmatched_file(member):
+                    raise conflict()
+                review.affected_files += 1
             elif (
                 member.status == ImportedFileStatus.NO_MATCH
                 and group.status == ImportSeriesStatus.IMPORTED
@@ -150,6 +158,13 @@ async def _arc_review(
 async def preview(
     session: AsyncSession, job_id: int, key: ApiPrincipal, request: ReviewRequest
 ) -> ImportReview:
+    review, _ = await _review(session, job_id, key, request)
+    return review
+
+
+async def _review(
+    session: AsyncSession, job_id: int, key: ApiPrincipal, request: ReviewRequest
+) -> tuple[ImportReview, dict[str, Any] | None]:
     lock = isinstance(request, ConfirmReview)
     job = await review_job(session, job_id, lock=lock)
     review = ImportReview(
@@ -161,6 +176,7 @@ async def preview(
         confirmation="",
     )
     proof = [row_digest(job)]
+    scope = None
     if request.action in ("archive", "restore"):
         summary = (await workspace.job_records(session, [job]))[0]
         if request.action not in summary.actions:
@@ -170,6 +186,12 @@ async def preview(
         proof.extend(await _arc_review(session, job, request, review, lock))
     else:
         proof.extend(await _group_review(session, job, request, review, lock))
+        if request.action in {"match_series", "match_file"}:
+            try:
+                scope = await matches.prepare(session, job, request, review, key.user_id, lock=lock)
+            except ValidationError as exc:
+                raise conflict() from exc
+            proof.append(revision(scope))
     signature = revision(key.user_id, key.key_id, review.model_dump(mode="json"), proof)
     signer = URLSafeTimedSerializer(get_application_secret(), salt="api-v2-import-review")
     if isinstance(request, ConfirmReview):
@@ -180,7 +202,7 @@ async def preview(
             raise conflict() from exc
     else:
         review.confirmation = signer.dumps(signature)
-    return review
+    return review, scope
 
 
 async def _dismiss_file(session: AsyncSession, job: Job, file_id: int) -> None:
@@ -211,8 +233,12 @@ async def _dismiss_file(session: AsyncSession, job: Job, file_id: int) -> None:
 async def apply(
     session: AsyncSession, job_id: int, key: ApiPrincipal, request: ConfirmReview
 ) -> None:
-    await preview(session, job_id, key, request)
+    review, scope = await _review(session, job_id, key, request)
     job = await workspace.require_job(session, job_id)
+    if scope is not None:
+        await matches.apply(session, review, scope, key.user_id)
+        job.updated_at = datetime.now(UTC)
+        return
     service = build_import_control_service()
     if request.action in ("archive", "restore"):
         await set_import_job_archived(session, job_id, archived=request.action == "archive")

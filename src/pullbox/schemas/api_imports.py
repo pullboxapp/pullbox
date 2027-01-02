@@ -16,10 +16,19 @@ from pullbox.models.import_job import (
     ImportSourceType,
 )
 from pullbox.models.story_arc import ImportedStoryArcStatus
+from pullbox.schemas.api_catalog import IssueSummary, SeriesSummary
 from pullbox.schemas.api_metadata import ControlAction
 
 type ReviewAction = Literal[
-    "select_series", "select_file", "select_arc", "dismiss", "dismiss_file", "archive", "restore"
+    "match_series",
+    "match_file",
+    "select_series",
+    "select_file",
+    "select_arc",
+    "dismiss",
+    "dismiss_file",
+    "archive",
+    "restore",
 ]
 type CountMap = dict[str, int]
 
@@ -182,13 +191,19 @@ class ReviewRequest(Input):
     arc_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     series_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     file_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    library_series_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
+    library_issue_id: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
     selected: StrictBool | None = None
 
     @model_validator(mode="after")
     def exact_target(self) -> Self:
         if (
-            (self.series_id is not None) != (self.action in {"select_series", "dismiss"})
-            or (self.file_id is not None) != (self.action in {"select_file", "dismiss_file"})
+            (self.series_id is not None)
+            != (self.action in {"select_series", "dismiss", "match_series"})
+            or (self.file_id is not None)
+            != (self.action in {"select_file", "dismiss_file", "match_file"})
+            or (self.library_series_id is not None) != (self.action == "match_series")
+            or (self.library_issue_id is not None) != (self.action == "match_file")
             or (self.arc_id is not None) != (self.action == "select_arc")
             or (self.selected is not None)
             != (self.action in {"select_series", "select_file", "select_arc"})
@@ -218,6 +233,9 @@ class ImportReview(BaseModel):
     series: SeriesRecord | None = None
     file: FileRecord | None = None
     arc: ArcRecord | None = None
+    target_series: SeriesSummary | None = None
+    target_issue: IssueSummary | None = None
+    target_editions: list[str] = Field(default_factory=list)
     confirmation: str
 
 
