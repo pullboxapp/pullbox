@@ -90,6 +90,45 @@ LOCG listing IDs are strings, separate from numeric Pullbox IDs. A series
 match alone does not establish issue ownership. Later printings and
 variant-only listings are not marked owned based on the original issue.
 
+## Pull List monitoring and Watches
+
+These changes affect the whole library. `GET /whats-new/watches` requires
+`read` and lists active Watches (`watching` and `needs_confirmation`),
+including those whose release is no longer cached. Use `limit` (default 50,
+maximum 200) and `offset`. Watch routes return 404 when What's New actions
+are disabled.
+
+All six POSTs require **all three** scopes: `read`, `library:write` and
+`acquisition:write`. Append `/preview` to the path below and review the
+response. To proceed, POST to the same path with `/confirm` instead,
+repeating the original input and adding the returned `confirmation` string
+and `"confirm": true`. Resume and Watch also require a separate
+`"confirm_acquisition": true`. Omit that flag for Pause and Cancel Watch.
+
+| Path before suffix | Preview body |
+| --- | --- |
+| `/pull-list/{series_id}/monitoring` | `{"monitored": false}` to pause or `{"monitored": true}` to resume |
+| `/whats-new/watches` | `{"window":"upcoming","locg_issue_id":"1514020","locg_series_id":"180901","library_root_id":1}` |
+| `/whats-new/watches/{watch_id}/cancel` | `{}` |
+
+Monitoring previews distinguish status changes from already Wanted issues
+that become eligible again. They show counts eligible now, waiting for
+release or review, and also monitored by Story Arcs. Pause and Resume
+preserve manual skips, registered files, active transfers and independent
+Story Arc monitoring. Resume can trigger searches after commit.
+
+Watch uses the latest fresh `current` or `upcoming` feed, not a historical
+week. Use the primary release and parent IDs from `/whats-new` and an
+explicit writable managed destination from `/library/roots`. The preview
+shows the series, Store date and destination. Watch saves intent, not an
+immediate Add or grab. A later release refresh can add a monitored series
+and start acquisition. Cancel Watch removes only that pending intent. It
+does not require a fresh feed or accessible root and cannot undo an Add.
+
+Confirm with the same API key within 15 minutes. A changed selection,
+eligibility, destination, or expired confirmation returns 409. Re-read and
+preview again instead of replaying an earlier approval.
+
 ## Personal reading
 
 Reading uses the key owner's browser reader data, never a supplied user ID.

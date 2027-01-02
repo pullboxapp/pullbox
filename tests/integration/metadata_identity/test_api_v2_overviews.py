@@ -33,7 +33,10 @@ async def test_overview_grants_and_no_commands(authenticated_client, unauthentic
     ops = (await guest.get("/api/v2/capabilities", headers=key)).json()["operations"]
     for suffix in ROUTES:
         path = "/api/v2" + suffix
-        assert [op for op in ops if op.split(" ")[1].startswith(path)] == ["GET " + path]
+        expected = ["GET " + path]
+        if suffix == "/whats-new":
+            expected.append("GET " + path + "/watches")
+        assert sorted(op for op in ops if op.split(" ")[1].startswith(path)) == expected
         assert (await authenticated_client.get(path)).status_code == 401
         assert (await guest.get(path, headers=other)).status_code == 403
         assert (await guest.post(path, headers=key)).status_code == 405

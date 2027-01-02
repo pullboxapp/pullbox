@@ -69,9 +69,10 @@ async def monitoring_plan(
     actor: int,
     *,
     confirm: str | None = None,
+    signer: URLSafeTimedSerializer | None = None,
 ) -> MonitoringPlan:
     """Re-read the same rows on Apply; counts alone cannot identify replacements."""
-    signer = _signer()
+    signer = signer or _signer()
     if confirm is not None:
         try:
             expected = signer.loads(confirm, max_age=900)
