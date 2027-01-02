@@ -70,7 +70,7 @@ async def resume_import_scan_phase(
     now_utc: Callable[[], datetime] = _now_utc,
 ) -> None:
     """Resume a Step 2 scan from ANALYZING, MATCHING, or FILE_MATCHING."""
-    await verify_scan_selection(session, job)
+    await verify_scan_selection(session, job, staged=True)
     job_id = int(job.id)
     analyze_duration_ms = 0
     series_matching_duration_ms = 0

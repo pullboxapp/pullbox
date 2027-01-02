@@ -933,13 +933,14 @@ issue, override safety checks, adopt existing library files, repair nested
 archives, activate a future layout, import Story Arcs, delete or roll back.
 Use Pullbox for these separate decisions.
 
-## Controlling a reviewed import
+## Controlling an Import scan or execution
 
-Check `controls` on `GET /imports/{job_id}` before offering actions. Only the
-key that confirmed execution can control it. The key must still have
-`read`, `metadata:write`, `library:write` and, if monitoring or search was
-approved, `acquisition:write`. Older executions without recorded approval,
-browser jobs, scans and jobs awaiting recovery have no API controls.
+Check `controls` on `GET /imports/{job_id}` or the job in its activity
+response before offering actions. Only the key that confirmed the current
+stage can control it. The key must still have `read`, `metadata:write` and
+`library:write`. Execution also requires `acquisition:write` if monitoring
+or search was approved. Browser jobs, older stages without recorded key
+ownership and jobs held for recovery have no API controls.
 
 1. POST `{"action":"pause"}` to `/imports/{job_id}/control/preview`.
    Review the returned job, action and effect. Use `resume` or `cancel`
@@ -951,7 +952,20 @@ browser jobs, scans and jobs awaiting recovery have no API controls.
 {"action":"pause","confirmation":"<preview token>","confirm":true}
 ```
 
-Pause preserves completed work. Resume continues the approved import from
+**Scan:** Pause is available during inventory, analysis, series matching
+and file matching. During inventory, `control_request: "pause"` means
+Pullbox is finishing the current checkpoint. Wait for `paused` and a
+listed `resume` action rather than repeating the request. A stalled scan
+can also offer Resume. There is no scan cancellation, deletion or rollback.
+
+Resume rechecks the approved alias, library root and exact source files,
+including the staged list when continuing analysis or matching. Interrupted
+inventory can reread the selected files. Matching may contact providers
+again. A successful scan stops at Review, with no controls until execution
+is approved separately. If a different key confirms execution, only that
+key can control it.
+
+**Execution:** Pause preserves completed work. Resume continues the approved import from
 its checkpoint, including any previously approved monitoring or searches.
 Pullbox checks the destination, remaining file signatures and matches again
 at preview and confirmation. Cancel is only available while paused in the

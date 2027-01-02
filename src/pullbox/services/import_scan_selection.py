@@ -20,7 +20,12 @@ from pullbox.core.library_file_ownership import (
     build_file_identity_signature,
     resolve_referenced_source_root,
 )
-from pullbox.models.import_job import ImportFileHandlingMode, ImportJob, ImportSourceType
+from pullbox.models.import_job import (
+    ImportedFile,
+    ImportFileHandlingMode,
+    ImportJob,
+    ImportSourceType,
+)
 from pullbox.models.library import LibraryRoot
 
 ALIAS = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
@@ -165,8 +170,10 @@ async def inspect_selection(
     )
 
 
-async def verify_scan_selection(session: AsyncSession, job: ImportJob) -> None:
-    """Recheck before the worker reads archives, including after a restart."""
+async def verify_scan_selection(
+    session: AsyncSession, job: ImportJob, *, staged: bool = False, lock: bool = False
+) -> None:
+    """Recheck the approved source and, after inventory, the files used for matching."""
     policy = getattr(job, "ingest_policy_snapshot", None) or {}
     if STAMP not in policy:
         return
@@ -188,7 +195,12 @@ async def verify_scan_selection(session: AsyncSession, job: ImportJob) -> None:
         root = Path(job.source_path)
         files = [Path(p).relative_to(root).as_posix() for p in job.selected_file_paths]
         current = await inspect_selection(
-            session, stamp["source"], files, job.file_handling_mode, job.target_library_root_id
+            session,
+            stamp["source"],
+            files,
+            job.file_handling_mode,
+            job.target_library_root_id,
+            lock=lock,
         )
     except (ConfigurationError, OSError, RuntimeError, ValueError, TypeError) as exc:
         raise changed() from exc
@@ -198,3 +210,13 @@ async def verify_scan_selection(session: AsyncSession, job: ImportJob) -> None:
         or current.digest != stamp.get("digest")
     ):
         raise changed()
+    if staged:
+        query = (
+            select(ImportedFile.file_path)
+            .where(ImportedFile.import_job_id == job.id)
+            .order_by(ImportedFile.id)
+            .limit(MAX_FILES + 1)
+        )
+        paths = await session.scalars(query.with_for_update() if lock else query)
+        if sorted(paths) != sorted(current.paths):
+            raise changed()

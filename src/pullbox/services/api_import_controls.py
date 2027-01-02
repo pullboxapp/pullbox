@@ -1,7 +1,8 @@
-"""Reviewed controls for the exact collection execution approved by a v2 key."""
+"""Reviewed controls for the exact scan or execution approved by a v2 key."""
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from itsdangerous import BadData, URLSafeTimedSerializer
@@ -22,6 +23,7 @@ from pullbox.models.import_job import (
     ImportJobLog,
     ImportJobStatus,
     ImportSeriesStatus,
+    ImportSourceType,
 )
 from pullbox.models.series import Series
 from pullbox.schemas.api_imports import ImportControlPreview, ImportRecord
@@ -37,6 +39,7 @@ from pullbox.services.api_import_execution import (
 from pullbox.services.api_import_review import conflict, review_job, revision, row_digest
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_file_selection import not_excluded_from_review
+from pullbox.services.import_scan_selection import STAMP, verify_scan_selection
 from pullbox.services.import_workflow_state import sync_progress_snapshot_state
 
 _EFFECTS: dict[ControlAction, str] = {
@@ -46,24 +49,71 @@ _EFFECTS: dict[ControlAction, str] = {
 }
 
 
-def _approval(job: ImportJob, key: ApiPrincipal) -> dict[str, Any] | None:
-    stamp = (job.ingest_policy_snapshot or {}).get("api_v2_execution")
-    if not isinstance(stamp, dict) or stamp.get("owner") != revision(
-        job.id, job.created_at, key.user_id, key.key_id
-    ):
+_SCAN_PHASES = {
+    "inventory": ImportJobStatus.SCANNING,
+    "scanning": ImportJobStatus.SCANNING,
+    "analyzing": ImportJobStatus.ANALYZING,
+    "matching": ImportJobStatus.MATCHING,
+    "file_matching": ImportJobStatus.FILE_MATCHING,
+}
+
+
+@dataclass(frozen=True)
+class _Approval:
+    stamp: dict[str, Any]
+    scan: bool
+
+
+def scan_owner(job: ImportJob, key: ApiPrincipal) -> str:
+    return revision("scan", job.id, job.created_at, key.user_id, key.key_id)
+
+
+def _approval(job: ImportJob, key: ApiPrincipal) -> _Approval | None:
+    policy = job.ingest_policy_snapshot or {}
+    # Execution supersedes scan ownership, even if another key approved it.
+    scan = "api_v2_execution" not in policy
+    stamp = policy.get(STAMP if scan else "api_v2_execution")
+    if not isinstance(stamp, dict):
         return None
-    return stamp
+    owner = (
+        scan_owner(job, key) if scan else revision(job.id, job.created_at, key.user_id, key.key_id)
+    )
+    if stamp.get("owner") != owner:
+        return None
+    return _Approval(stamp, scan)
 
 
-def _permitted(stamp: dict[str, Any], key: ApiPrincipal) -> bool:
+def _permitted(approval: _Approval, key: ApiPrincipal) -> bool:
     required = {ApiScope.READ, ApiScope.LIBRARY, ApiScope.METADATA}
-    if stamp.get("acquisition") is not False:
+    if not approval.scan and approval.stamp.get("acquisition") is not False:
         required.add(ApiScope.ACQUISITION)
     return required.issubset(key.scopes)
 
 
+def _scan_controls(job: ImportJob) -> list[ControlAction]:
+    state = job.progress_snapshot or {}
+    phase = _SCAN_PHASES.get(state.get("phase", ""))
+    if (
+        state.get("mode") != "scan"
+        or phase is None
+        or job.source_type != ImportSourceType.FILESYSTEM
+        or not job.scan_started_at
+        or job.import_started_at
+        or job.total_files_imported
+        or job.series_imported
+        or job.monitored
+        or job.search_on_add
+    ):
+        return []
+    if job.status == phase:
+        return ["pause"]
+    if job.status in (ImportJobStatus.PAUSED, ImportJobStatus.STALLED):
+        return ["resume"]
+    return []
+
+
 async def _controls(
-    session: AsyncSession, job: ImportJob, stamp: dict[str, Any]
+    session: AsyncSession, job: ImportJob, approval: _Approval
 ) -> list[ControlAction]:
     snapshot = job.progress_snapshot or {}
     if (
@@ -74,13 +124,15 @@ async def _controls(
         or job.story_arc_materialization_requested
         or job.future_layout_requested
         or job.removed_library_root_snapshot
-        or snapshot.get("mode") != "import"
         or snapshot.get("phase") in {"rollback", "story_arc_placements"}
         or snapshot.get("pause_reason") in {"restored_backup", "startup_recovery"}
         or snapshot.get("deferred_recovery")
         or snapshot.get("clean_library_adoption")
-        or stamp.get("effects") != execution_effects(job)
     ):
+        return []
+    if approval.scan:
+        return _scan_controls(job)
+    if snapshot.get("mode") != "import" or approval.stamp.get("effects") != execution_effects(job):
         return []
     if job.status == ImportJobStatus.IMPORTING:
         return ["pause"]
@@ -126,9 +178,9 @@ async def records(
 ) -> list[ImportRecord]:
     summaries = await workspace.job_records(session, jobs)
     for job, summary in zip(jobs, summaries, strict=True):
-        stamp = _approval(job, key)
-        if stamp and _permitted(stamp, key):
-            summary.controls = await _controls(session, job, stamp)
+        approval = _approval(job, key)
+        if approval and _permitted(approval, key):
+            summary.controls = await _controls(session, job, approval)
     return summaries
 
 
@@ -237,19 +289,32 @@ async def review(
 ) -> tuple[ImportJob, ImportControlPreview]:
     confirming = isinstance(request, ControlApproval)
     job = await review_job(session, job_id, lock=confirming)
-    stamp = _approval(job, key)
-    if not stamp:
+    approval = _approval(job, key)
+    if not approval:
         raise NotFoundError("Import", job_id)
-    if not _permitted(stamp, key):
+    if not _permitted(approval, key):
         raise PullboxError("This import requires acquisition:write.", "INSUFFICIENT_SCOPE", 403)
     summary = (await records(session, [job], key))[0]
     if request.action not in summary.controls:
         raise conflict()
     remaining = None
     effect = _EFFECTS[request.action]
-    if request.action == "resume":
-        remaining = await _resume_evidence(session, job, stamp, lock=confirming)
-        if stamp["acquisition"]:
+    if approval.scan:
+        effect = "Pause the scan at a safe checkpoint. Keep the selected files and history."
+        if request.action == "resume":
+            await verify_scan_selection(
+                session,
+                job,
+                staged=_SCAN_PHASES[job.progress_snapshot["phase"]] != ImportJobStatus.SCANNING,
+                lock=confirming,
+            )
+            effect = (
+                "Resume the selected scan. Matching may contact metadata providers again. "
+                "Stop at Review without importing files."
+            )
+    elif request.action == "resume":
+        remaining = await _resume_evidence(session, job, approval.stamp, lock=confirming)
+        if approval.stamp["acquisition"]:
             effect += " This can enable monitoring or start searches."
     digest = revision(request.action, row_digest(job), summary.model_dump(mode="json"), remaining)
     signer = URLSafeTimedSerializer(get_application_secret(), salt="api-v2-import-control")
@@ -267,13 +332,16 @@ async def review(
 async def apply(
     session: AsyncSession, job_id: int, key: ApiPrincipal, request: ControlApproval
 ) -> ImportJob:
-    job, _ = await review(session, job_id, key, request)
+    job, preview = await review(session, job_id, key, request)
     service = build_import_control_service()
     if request.action == "pause":
         return await service.pause_job(session, job_id)
     if request.action == "resume":
+        expected = ImportJobStatus.IMPORTING
+        if preview.job.mode == "scan":
+            expected = _SCAN_PHASES[job.progress_snapshot["phase"]]
         resumed = await service.resume_job(session, job_id)
-        if resumed.status != ImportJobStatus.IMPORTING:
+        if resumed.status != expected:
             raise conflict()
         return resumed
 

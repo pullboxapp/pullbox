@@ -23,6 +23,7 @@ from pullbox.schemas.api_imports import ImportRecord
 from pullbox.schemas.import_job import ImportJobCreate
 from pullbox.services import import_scan_selection as selection
 from pullbox.services.api_acquisition import ReviewStore
+from pullbox.services.api_import_controls import scan_owner
 from pullbox.services.api_imports import job_records
 from pullbox.services.auth_service import ApiPrincipal
 from pullbox.services.import_workflow_state import ACTIVE_IMPORT_JOB_STATUSES
@@ -166,7 +167,11 @@ async def confirm_import_scan(
         job.monitored = job.search_on_add = False
         job.ingest_policy_snapshot = {
             **job.ingest_policy_snapshot,
-            selection.STAMP: {"source": body.source, "digest": choice.digest},
+            selection.STAMP: {
+                "source": body.source,
+                "digest": choice.digest,
+                "owner": scan_owner(job, key),
+            },
         }
         await session.flush()
         await session.refresh(job, ["updated_at"])
