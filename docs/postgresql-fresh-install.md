@@ -1,9 +1,13 @@
-# Start a new Pullbox library on PostgreSQL
+# Start a new Pullbox library on PostgreSQL (experimental)
 
-Use this for a **new, empty v2 library**. SQLite remains the default. If you
-already have series, files, accounts, or import history in Pullbox, use the
-[SQLite migration guide](sqlite-postgresql-migration.md) instead. Starting an
-empty PostgreSQL database does not transfer any of them.
+**SQLite is the only officially supported database for Pullbox v2.0.**
+PostgreSQL is experimental. Use this guide only for a new, disposable test
+library, not for production. For a supported installation, follow the
+[SQLite setup](../README.md).
+
+Starting an empty database does not transfer series, files, accounts or import
+history. To test a transfer, use the [migration rehearsal](sqlite-postgresql-migration.md)
+with an isolated copy.
 
 The [standalone Compose example](../docker/docker-compose.postgres.yml) runs
 one Pullbox instance and a private database. PostgreSQL has no published port.

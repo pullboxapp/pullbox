@@ -20,6 +20,7 @@ from pullbox.models.import_job import (
 )
 from pullbox.services.import_duplicates import duplicate_merge_is_actionable, is_duplicate_series
 from pullbox.services.import_file_selection import set_review_file_selection
+from pullbox.services.import_id_filter import selection_ids
 from pullbox.services.import_safety_diagnostics import (
     ImportSafetyCategory,
     normalize_import_safety_diagnostics,
@@ -138,7 +139,7 @@ async def resolve_conflicts(
     group_ids = [group_id for group_id, _chosen_file_id in normalized_resolutions]
     query = sa_select(ImportedFile).where(
         ImportedFile.import_job_id == job_id,
-        ImportedFile.conflict_group_id.in_(group_ids),
+        ImportedFile.conflict_group_id.in_(selection_ids(session, group_ids)),
         ImportedFile.status.in_(
             [
                 ImportedFileStatus.CONFLICT,
@@ -188,7 +189,7 @@ async def resolve_conflicts(
             (
                 await session.execute(
                     sa_select(ImportedSeries).where(
-                        ImportedSeries.id.in_(affected_series_id_list),
+                        ImportedSeries.id.in_(selection_ids(session, affected_series_id_list)),
                     )
                 )
             )
@@ -228,7 +229,9 @@ async def reset_conflicts(
         ),
     ]
     if normalized_group_ids:
-        filters.append(ImportedFile.conflict_group_id.in_(normalized_group_ids))
+        filters.append(
+            ImportedFile.conflict_group_id.in_(selection_ids(session, normalized_group_ids))
+        )
 
     query = sa_select(ImportedFile).where(*filters)
     result = await session.execute(query)
@@ -282,7 +285,9 @@ async def reset_conflicts(
         reset_series = list(
             (
                 await session.execute(
-                    sa_select(ImportedSeries).where(ImportedSeries.id.in_(reset_series_ids))
+                    sa_select(ImportedSeries).where(
+                        ImportedSeries.id.in_(selection_ids(session, reset_series_ids))
+                    )
                 )
             )
             .scalars()
@@ -769,7 +774,7 @@ async def bulk_update_series_selection(
     result = await session.execute(
         sa_select(ImportedSeries).where(
             ImportedSeries.import_job_id == job_id,
-            ImportedSeries.id.in_(normalized_ids),
+            ImportedSeries.id.in_(selection_ids(session, normalized_ids)),
         )
     )
     items = list(result.scalars().all())

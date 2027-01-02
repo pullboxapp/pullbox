@@ -4,14 +4,98 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
-from pullbox.models.import_job import ImportedFile, ImportedFileStatus
+from pullbox.core.exceptions import ValidationError
+from pullbox.models.import_job import (
+    ImportedFile,
+    ImportedFileStatus,
+    ImportedSeries,
+    ImportSeriesStatus,
+)
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.library import LibraryFile
 from pullbox.models.series import SeriesType
 from pullbox.schemas.import_job import ConfirmImportRequest, ImportJobCreate
+from pullbox.services.import_confirmation import _confirm_matched_files, _load_confirmed_series
+from pullbox.services.import_counters import recompute_file_counters
+from pullbox.services.import_review_actions import bulk_update_series_selection
+from pullbox.services.import_split_series import (
+    _load_existing_series_by_comicvine_id,
+    _load_existing_series_root_ids,
+)
 from tests.integration.test_metron_folder_import import _archive, _service, _setup
+from tests.unit.test_import_review_actions import (
+    _create_imported_series,
+    _create_job_row,
+    _make_file,
+)
+
+
+async def test_large_import_selection_stays_exact_and_bounded(identity_probe_db):
+    engine, factory, _ = identity_probe_db
+    async with factory() as session:
+        job = await _create_job_row(session)
+        other = await _create_imported_series(session, await _create_job_row(session))
+        excluded = await _create_imported_series(session, job)
+        rows = [
+            ImportedSeries(
+                import_job_id=job.id,
+                raw_series_name=f"Book {n}",
+                status=ImportSeriesStatus.MATCHED,
+                files_matched=1,
+            )
+            for n in range(1001)
+        ]
+        session.add_all(rows)
+        await session.flush()
+        ids = [row.id for row in rows]
+        files = [_make_file(job, row, name=f"{row.id}.cbz") for row in [*rows, excluded]]
+        session.add_all(files)
+        await session.flush()
+        counts = []
+
+        def count_binds(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().startswith("SELECT") and not executemany:
+                counts.append(len(parameters))
+
+        event.listen(engine.sync_engine, "before_cursor_execute", count_binds)
+        try:
+            with pytest.raises(ValidationError, match="do not belong"):
+                await bulk_update_series_selection(
+                    session, job.id, include_in_import=True, imported_series_ids=[*ids, other.id]
+                )
+            assert not any(row.selected_for_import for row in rows)
+            assert await bulk_update_series_selection(
+                session, job.id, include_in_import=True, imported_series_ids=[*ids, ids[0]]
+            ) == len(ids)
+            confirmed = await _load_confirmed_series(
+                session, job.id, ConfirmImportRequest(series_ids=[excluded.id])
+            )
+            assert {row.id for row in confirmed} == set(ids)
+            affected = set()
+            await _confirm_matched_files(session, confirmed, affected)
+            assert affected == set(ids)
+            assert all(f.status == ImportedFileStatus.CONFIRMED for f in files[:-1])
+            assert files[-1].status == ImportedFileStatus.MATCHED
+            await recompute_file_counters(session, job, series_ids=ids)
+            assert all(row.files_matched == 1 and row.files_total == 1 for row in rows)
+            assert not await _load_existing_series_by_comicvine_id(session, set(ids))
+            assert not await _load_existing_series_root_ids(session, set(ids))
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", count_binds)
+        assert max(counts) <= 999
+
+
+async def test_large_legacy_import_request_is_scoped_to_its_job(identity_probe_db):
+    _, factory, _ = identity_probe_db
+    async with factory() as session:
+        job = await _create_job_row(session)
+        other = await _create_imported_series(session, await _create_job_row(session))
+        selected = await _create_imported_series(session, job)
+        request = ConfirmImportRequest(series_ids=[other.id, *range(100000, 149761), selected.id])
+        assert await _load_confirmed_series(session, job.id, request) == [selected]
+        assert not other.selected_for_import
 
 
 async def _scan(session, service, root, source):

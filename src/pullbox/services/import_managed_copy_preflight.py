@@ -32,6 +32,7 @@ from pullbox.models.import_job import (
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.story_arc import ImportedStoryArcStatus, StoryArcResolutionState
 from pullbox.models.story_arc_import import ImportedStoryArc, ImportedStoryArcEntry
+from pullbox.services.import_id_filter import selection_ids
 from pullbox.services.library_root_management import validate_managed_library_root
 
 if TYPE_CHECKING:
@@ -178,7 +179,7 @@ async def selected_managed_copy_source_bytes(
             ImportedFile.import_job_id == job_id,
             ImportedFile.status.in_([ImportedFileStatus.MATCHED, ImportedFileStatus.CONFIRMED]),
             sa_or(selected_new_series, selected_duplicate_series),
-            *([ImportedSeries.id.in_(scope)] if scope is not None else []),
+            *([ImportedSeries.id.in_(selection_ids(session, scope))] if scope is not None else []),
         )
     )
     return max(int(total or 0), 0)
@@ -401,7 +402,11 @@ async def estimate_conversion_workspace_source_bytes(
                         [ImportedFileStatus.MATCHED, ImportedFileStatus.CONFIRMED]
                     ),
                     sa_or(selected_new_series, selected_duplicate_series),
-                    *([ImportedSeries.id.in_(scope)] if scope is not None else []),
+                    *(
+                        [ImportedSeries.id.in_(selection_ids(session, scope))]
+                        if scope is not None
+                        else []
+                    ),
                     sa_func.lower(ImportedFile.file_format) != "cbz",
                 )
                 .order_by(ImportedFile.file_size.desc(), ImportedFile.id.asc())

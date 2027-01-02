@@ -19,6 +19,7 @@ from pullbox.models.import_job import (
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryRoot
 from pullbox.models.series import Series
+from pullbox.services.import_id_filter import selection_ids
 from pullbox.services.library_root_management import validate_managed_library_root
 
 if TYPE_CHECKING:
@@ -325,7 +326,9 @@ async def _load_existing_series_by_comicvine_id(
     if not comicvine_ids:
         return {}
     result = await session.execute(
-        select(Series.comicvine_id, Series.id).where(Series.comicvine_id.in_(comicvine_ids))
+        select(Series.comicvine_id, Series.id).where(
+            Series.comicvine_id.in_(selection_ids(session, comicvine_ids))
+        )
     )
     return {
         int(comicvine_id): int(series_id)
@@ -343,7 +346,7 @@ async def _load_existing_series_root_ids(
     result = await session.execute(
         select(Issue.series_id, LibraryFile.library_root_id)
         .join(LibraryFile, LibraryFile.issue_id == Issue.id)
-        .where(Issue.series_id.in_(series_ids))
+        .where(Issue.series_id.in_(selection_ids(session, series_ids)))
     )
     roots_by_series: dict[int, set[int]] = {}
     for series_id, root_id in result.all():

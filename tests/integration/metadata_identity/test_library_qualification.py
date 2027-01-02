@@ -29,6 +29,19 @@ from tests.integration.metadata_identity.test_library_matching import _unlinked
 from tests.integration.metadata_identity.test_rescan_identity import _catalog, _comic, _owned
 
 
+async def test_library_size_is_an_exact_integer(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with factory() as s:
+        root, _, issue, folder = await _catalog(s, tmp_path)
+        assert (await LibraryService.get_stats(s))["total_size_bytes"] == 0
+        row = await _unlinked(s, root, issue, _comic(folder, "loose.cbz"))
+        row.file_size = 2**53 + 1
+        await s.flush()
+        total = (await LibraryService.get_stats(s))["total_size_bytes"]
+        assert type(total) is int
+        assert total == row.file_size
+
+
 async def _assert_views(session, fid, iid, *, matched):
     library = await load_library_file_summary(session)
     stats = await LibraryService.get_stats(session)

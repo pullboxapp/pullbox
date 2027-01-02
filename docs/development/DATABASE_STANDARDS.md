@@ -11,9 +11,16 @@ captures how the app talks to the database today, the standards new code should
 follow, and the checks that keep the data layer predictable as the project
 keeps growing.
 
-The goal is practical consistency, not ceremony. Database code should be easy
-to reason about, safe under SQLite's single-writer constraints, and ready for
-PostgreSQL where the code already supports it.
+**SQLite is the only officially supported database for Pullbox v2.0.**
+Design for SQLite's single-writer constraints. PostgreSQL is experimental,
+not a production deployment target. Preserve the existing adapter, migrations,
+recovery tools and compatibility checks; do not require a second database
+server for normal use.
+
+Bound the number of parameters in a statement, not just the size of each
+`IN` clause. Normalize aggregate byte totals to exact Python integers at the
+service boundary. Use compatible SQL types in every branch of a `CASE`,
+including the fallback when sorting enum values by display label.
 
 ## Current Baseline Notes
 
@@ -994,8 +1001,11 @@ legacy v1 layout, not a grant. Preserve both NULL and explicit grant lists on
 transfer. Downgrade refuses to discard any scoped records, even revoked keys.
 Use the verified pre-upgrade backup if reverting after issuing v2 keys.
 
-For the operator-facing, read-only source check, see
+For the experimental, read-only source check, see
 [Check a SQLite backup before a PostgreSQL migration](../sqlite-postgresql-migration.md).
+
+The existing PostgreSQL install and migration gates remain required regression
+checks. They do not certify all application workflows or confer release support.
 
 `make ci-full` runs `make postgres-qualification` on its production image after
 the SQLite smoke test. To repeat only this gate, set `POSTGRES_QUALIFICATION_IMAGE`
@@ -1311,8 +1321,8 @@ a small disposable pool; production pool settings are unchanged.
 
 **Current repo nuances**
 
-- Pullbox is still primarily optimized for a self-hosted SQLite deployment while
-  keeping PostgreSQL support practical.
+- Optimize for self-hosted SQLite deployments and retain experimental
+  PostgreSQL compatibility where practical.
 
 **Audit checks**
 

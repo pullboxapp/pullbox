@@ -14,6 +14,7 @@ from pullbox.models.import_job import (
 )
 from pullbox.services.import_duplicates import duplicate_merge_is_actionable
 from pullbox.services.import_file_selection import not_excluded_from_review
+from pullbox.services.import_id_filter import selection_ids
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,7 +83,9 @@ async def load_import_review_selection_state(
         )
         .where(
             ImportedFile.import_job_id == job_id,
-            ImportedFile.import_series_id.in_(actionable_duplicate_ids or {-1}),
+            ImportedFile.import_series_id.in_(
+                selection_ids(session, actionable_duplicate_ids or {-1})
+            ),
             ImportedFile.status.in_(_IMPORTABLE_FILE_STATUSES),
         )
         .group_by(ImportedFile.import_series_id)

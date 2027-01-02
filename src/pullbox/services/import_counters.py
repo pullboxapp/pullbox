@@ -15,6 +15,7 @@ from pullbox.models.import_job import (
     ImportSeriesStatus,
 )
 from pullbox.services.import_duplicates import is_duplicate_series
+from pullbox.services.import_id_filter import selection_ids
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,7 +70,7 @@ async def recompute_file_counters(
     """Rebuild per-series and per-job file counters from persisted ImportedFile rows."""
     series_filters = [ImportedFile.import_job_id == job.id]
     if series_ids:
-        series_filters.append(ImportedFile.import_series_id.in_(series_ids))
+        series_filters.append(ImportedFile.import_series_id.in_(selection_ids(session, series_ids)))
 
     totals_result = await session.execute(
         sa_select(
@@ -96,7 +97,7 @@ async def recompute_file_counters(
 
     series_query = sa_select(ImportedSeries).where(ImportedSeries.import_job_id == job.id)
     if series_ids:
-        series_query = series_query.where(ImportedSeries.id.in_(series_ids))
+        series_query = series_query.where(ImportedSeries.id.in_(selection_ids(session, series_ids)))
     series_rows = list((await session.execute(series_query)).scalars().all())
 
     for series_item in series_rows:

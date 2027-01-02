@@ -99,10 +99,14 @@ inside Pullbox.
 
 ### Docker Compose
 
-SQLite is the default. For a new v2 library, you can instead
-[start with PostgreSQL](docs/postgresql-fresh-install.md). If you already have
-a SQLite library, follow the [migration guide](docs/sqlite-postgresql-migration.md);
-changing the database URL alone does not move your library.
+**SQLite is the only officially supported database for Pullbox v2.0.** It is
+the default and needs no separate database server.
+
+PostgreSQL is experimental. Use the [test installation](docs/postgresql-fresh-install.md)
+or [migration rehearsal](docs/sqlite-postgresql-migration.md) only with disposable
+libraries, not production data. If you already run PostgreSQL, keep your current
+database and [back it up](docs/sqlite-postgresql-migration.md#back-up-and-restore-a-postgresql-library).
+Changing the database URL does not transfer data.
 
 If you do not have a shared Docker Compose `.env` file, copy the production
 .env example and edit the paths:
@@ -158,7 +162,7 @@ read-only or runtime-managed inside Pullbox.
 | `IMPORTS_DROP_PATH` | none | Documentation helper for the recommended folder-import staging path `/imports/remote-drop`; not read by Pullbox. |
 | `PULLBOX_RUNTIME_UID` | `65532` | Documentation helper for host ACL/permission commands; not read by Pullbox. |
 | `PULLBOX_RUNTIME_GID` | `65532` | Documentation helper for host ACL/permission commands; not read by Pullbox. |
-| `PULLBOX_DB_URL` | `sqlite+aiosqlite:////data/pullbox.db` | Database URL. SQLite under `/data` is the supported Docker default. |
+| `PULLBOX_DB_URL` | `sqlite+aiosqlite:////data/pullbox.db` | Database URL. Use SQLite for v2.0. PostgreSQL is experimental. |
 | `PULLBOX_SQLITE_JOURNAL_MODE` | `WAL` | SQLite journal mode. Keep `WAL` for normal Docker installs. |
 | `PULLBOX_DATA_DIR` | `/data` | Runtime data directory containing `config.xml` and app state. |
 | `PULLBOX_LIBRARY_ROOT` | `/comics` | Default library root used during first-run/runtime resolution. |

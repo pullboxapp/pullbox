@@ -83,7 +83,7 @@ class LibraryService:
             "total_files": total,
             "matched": matched,
             "unmatched": unmatched,
-            "total_size_bytes": total_size,
+            "total_size_bytes": int(total_size),
             **format_counts,
         }
 

@@ -11,7 +11,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import ColumnElement, and_, case, func, select
+from sqlalchemy import ColumnElement, String, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from starlette.responses import Response
@@ -225,7 +225,7 @@ def get_download_history_order_by(sort: str) -> list[ColumnElement[object]]:
         ),
         (DownloadHistory.state == DownloadState.COMPLETED, "completed"),
         (DownloadHistory.state == DownloadState.FAILED, "failed"),
-        else_=DownloadHistory.state,
+        else_=DownloadHistory.state.cast(String),
     )
 
     # SQLAlchemy column types (InstrumentedAttribute, Case, UnaryExpression)

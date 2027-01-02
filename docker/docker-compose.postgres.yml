@@ -1,4 +1,5 @@
-# Fresh v2 library only. See docs/postgresql-fresh-install.md before starting.
+# Experimental: disposable test libraries only. SQLite is the only supported v2.0 database.
+# See docs/postgresql-fresh-install.md before starting.
 name: pullbox-pg
 services:
   db:

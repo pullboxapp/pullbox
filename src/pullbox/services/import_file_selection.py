@@ -10,6 +10,7 @@ from pullbox.models.import_job import (
     ImportedSeries,
     ImportSeriesStatus,
 )
+from pullbox.services.import_id_filter import selection_ids
 
 
 def not_excluded_from_review() -> ColumnElement[bool]:
@@ -70,7 +71,7 @@ async def defer_excluded_review_files(session: AsyncSession, job_id: int) -> set
                 await session.scalars(
                     select(ImportedFile.import_series_id)
                     .where(
-                        ImportedFile.import_series_id.in_(affected),
+                        ImportedFile.import_series_id.in_(selection_ids(session, affected)),
                         ImportedFile.status.in_(
                             [ImportedFileStatus.MATCHED, ImportedFileStatus.CONFIRMED]
                         ),
@@ -81,7 +82,11 @@ async def defer_excluded_review_files(session: AsyncSession, job_id: int) -> set
             ).all()
         )
         parents = (
-            await session.scalars(select(ImportedSeries).where(ImportedSeries.id.in_(affected)))
+            await session.scalars(
+                select(ImportedSeries).where(
+                    ImportedSeries.id.in_(selection_ids(session, affected))
+                )
+            )
         ).all()
         for parent in parents:
             if (

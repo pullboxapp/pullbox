@@ -28,10 +28,26 @@ def request(path):
     return Request({"type": "http", "path": path, "headers": [], "query_string": b""})
 
 
-async def history(s, q="", status=None):
+async def history(s, q="", status=None, sort="issue"):
     return await dr.load_download_history_context(
-        s, status=status, client=None, search_query=q, sort="issue", page=1
+        s, status=status, client=None, search_query=q, sort=sort, page=1
     )
+
+
+async def test_download_history_sorts_displayed_status(identity_probe_db, tmp_path):
+    _, factory, _ = identity_probe_db
+    async with factory() as s:
+        _, _, issue = await prepare(s, tmp_path)
+        failed = download(issue, DownloadState.FAILED)
+        cancelled = download(issue, DownloadState.FAILED, error_message="Cancelled by user")
+        completed = download(issue, DownloadState.COMPLETED)
+        s.add_all([failed, cancelled, completed])
+        await s.flush()
+        for sort, expected in (
+            ("status", [cancelled, completed, failed]),
+            ("-status", [failed, completed, cancelled]),
+        ):
+            assert (await history(s, sort=sort))["history_items"] == expected
 
 
 async def logs(s, q="", sort="series_title", page=1):

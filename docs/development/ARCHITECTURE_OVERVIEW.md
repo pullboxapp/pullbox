@@ -22,8 +22,8 @@ standard before editing code.
   routes, services, providers, models, and shared runtime infrastructure.
 - Python 3.14 is the primary production container runtime while project
   compatibility starts at Python 3.12.
-- SQLite is the default database for self-hosted installs, with PostgreSQL
-  support kept in the data layer.
+- SQLite is the only officially supported database for v2.0. PostgreSQL
+  remains experimental; keep backend differences in the data layer.
 - Runtime database access uses async SQLAlchemy.
 - The UI is built with Jinja2, HTMX, Alpine.js, and compiled Tailwind CSS.
 - Background work is scheduled in-process through the app scheduler and task
@@ -273,10 +273,9 @@ Series -> Issue -> Search results -> Download -> Post-processing -> LibraryFile
 
 **Current repo nuances**
 
-- SQLite is the default deployment path, so concurrency assumptions should stay
-  conservative.
-- PostgreSQL support matters, but new features should not introduce
-  PostgreSQL-only behavior without a graceful SQLite path.
+- Design for SQLite's single writer. No feature may require PostgreSQL.
+- Preserve existing PostgreSQL migrations, recovery tools and compatibility
+  tests. Passing those checks does not qualify PostgreSQL for production.
 - Some tables exist mainly for observability and support workflows, such as
   search logs, audit logs, health results, and scheduler stats.
 

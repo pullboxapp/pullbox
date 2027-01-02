@@ -22,6 +22,7 @@ from pullbox.services.import_file_selection import (
     defer_excluded_review_files,
     not_excluded_from_review,
 )
+from pullbox.services.import_id_filter import selection_ids
 from pullbox.services.import_job_execution_items import (
     ensure_target_issue_summary_for_import_file,
 )
@@ -220,7 +221,7 @@ async def _load_confirmed_series(
         compatibility_result = await session.execute(
             sa_select(ImportedSeries).where(
                 ImportedSeries.import_job_id == job_id,
-                ImportedSeries.id.in_(request.series_ids),
+                ImportedSeries.id.in_(selection_ids(session, request.series_ids)),
                 ImportedSeries.status == ImportSeriesStatus.MATCHED,
             )
         )
@@ -229,7 +230,7 @@ async def _load_confirmed_series(
             item.selected_for_import = True
         await session.flush()
 
-    persisted_item_ids = [item.id for item in persisted_items]
+    persisted_item_ids = selection_ids(session, [item.id for item in persisted_items])
     series_ids_with_files = (
         set(
             (
@@ -240,7 +241,7 @@ async def _load_confirmed_series(
                 )
             ).all()
         )
-        if persisted_item_ids
+        if persisted_items
         else set()
     )
     importable_series_ids = (
@@ -259,7 +260,7 @@ async def _load_confirmed_series(
                 )
             ).all()
         )
-        if persisted_item_ids
+        if persisted_items
         else set()
     )
     conflict_series_ids = (
@@ -275,7 +276,7 @@ async def _load_confirmed_series(
                 )
             ).all()
         )
-        if persisted_item_ids
+        if persisted_items
         else set()
     )
 
@@ -320,7 +321,7 @@ async def _apply_conflict_resolutions(
     conflict_result = await session.execute(
         sa_select(ImportedFile).where(
             ImportedFile.import_job_id == job_id,
-            ImportedFile.conflict_group_id.in_(resolution_map.keys()),
+            ImportedFile.conflict_group_id.in_(selection_ids(session, resolution_map.keys())),
             ImportedFile.status == ImportedFileStatus.CONFLICT,
         )
     )
@@ -380,7 +381,7 @@ async def _confirm_matched_files(
 
     matched_result = await session.execute(
         sa_select(ImportedFile).where(
-            ImportedFile.import_series_id.in_(confirmed_series_ids),
+            ImportedFile.import_series_id.in_(selection_ids(session, confirmed_series_ids)),
             ImportedFile.status == ImportedFileStatus.MATCHED,
             not_excluded_from_review(),
         )

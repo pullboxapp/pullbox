@@ -1,8 +1,14 @@
-# Prepare a SQLite library for PostgreSQL
+# Prepare a SQLite library for PostgreSQL (experimental)
 
-Already have a SQLite library? This guide preserves it. For a brand-new,
-empty library use the [fresh PostgreSQL install](postgresql-fresh-install.md)
-instead.
+**SQLite is the only officially supported database for Pullbox v2.0.**
+PostgreSQL is experimental. Rehearse migration and cutover only in an isolated
+test stack with disposable copies of the database, configuration and media.
+Do not migrate a production library. For an empty test library, see the
+[fresh PostgreSQL install](postgresql-fresh-install.md).
+
+**Already using PostgreSQL?** This policy does not change your active database.
+Keep [native PostgreSQL backups](#back-up-and-restore-a-postgresql-library)
+and never switch back to an out-of-date SQLite file.
 
 **Choose how far to go.** Changing the database URL does not migrate a library.
 Start with a rehearsal; stop there if you only want to find out whether your
@@ -12,7 +18,7 @@ library can transfer.
    and [rehearse a copy](#rehearse-a-copy). The rehearsal creates and removes
    its own disposable database. If you have a destination in mind, you can
    separately [check that it is empty and suitable](#check-the-destination).
-2. **Prepare for a real switch.** Plan downtime. [Check that the Docker source
+2. **Prepare a test cutover.** [Check that the Docker source
    is offline](#check-whether-the-docker-source-is-offline), [capture it](#capture-the-offline-sqlite-snapshot)
    and [restore the configuration backup](#back-up-and-rehearse-restoring-the-configuration).
    On a fresh target, use the [deployment-bound staging command](#check-the-intended-deployment-without-starting-it)
@@ -376,8 +382,8 @@ and remove only its leftover trial container.
 encryption key, hash physical comics, stop writers, retain a PostgreSQL copy,
 or enable cutover. The report deliberately leaves `cutover_ready` false.
 
-**Planning downtime:** Time a rehearsal on your own hardware and storage before
-scheduling the switch. As a point of comparison, one disposable library with
+**Rehearsal timing:** Measure on your own hardware and storage.
+As a point of comparison, one disposable library with
 131,073 issues, 82,069 import-file records and 4,102 library-file records took
 about 9 seconds to stage and verify the database on both PostgreSQL 16 and 18.
 From the stopped source to a working import took 36 to 37 seconds in that test,
@@ -746,7 +752,7 @@ not edit Compose or start a container on your behalf.
    starting the regular service. The token, approval and restored SQLite mount
    can now be removed. Keep the backups themselves.
 
-**Test a disposable migrated library before switching your live one.** Use
+**Test only the disposable migrated library.** Use
 independent copies of your app data and media. Sign in, open a known wanted
 issue, and use **Import File** with a test CBZ. If the incoming folder is
 read-only, use **Copy**: migration preserves your existing transfer setting,
@@ -775,7 +781,7 @@ import. A record proven to match an already registered file should not create
 a second copy. A file without sufficient evidence should remain in Follow-up.
 Afterward, test restoring a new PostgreSQL backup alongside the matching media;
 the restored database should show those decisions. Do not perform test writes
-on an offline stage you plan to use for a real cutover.
+on an offline stage you plan to use for a cutover rehearsal.
 
 If you use **What's New > Watch**, also open **Pull List > Watching**. A saved
 Watch should still be listed, and a previously cancelled Watch should not be.
