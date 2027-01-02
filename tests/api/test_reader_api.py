@@ -1084,7 +1084,7 @@ async def test_failed_commit_emits_no_reader_event(
 
 
 @pytest.mark.asyncio
-async def test_reader_state_mutations_accept_api_key_without_csrf(
+async def test_reader_state_mutations_reject_api_key_without_csrf(
     sec_app: object,
     sec_api_key: str,
     sec_db: async_sessionmaker[AsyncSession],
@@ -1101,8 +1101,7 @@ async def test_reader_state_mutations_accept_api_key_without_csrf(
             json={"completed": True},
         )
 
-    assert response.status_code == 200
-    assert response.json()["state"]["completed_at"] is not None
+    assert response.status_code == 401
 
 
 @pytest.mark.asyncio

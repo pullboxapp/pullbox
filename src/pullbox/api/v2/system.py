@@ -6,8 +6,10 @@ from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
 
 from pullbox.api.deps import DbSession
-from pullbox.api.v2.catalog import read, select_page
+from pullbox.api.v2.access import Require
+from pullbox.api.v2.catalog import select_page
 from pullbox.api.v2.contracts import Page
+from pullbox.core.api_keys import ApiScope
 from pullbox.core.scheduler import get_scheduler
 from pullbox.models.health import (
     HealthCheckResult,
@@ -37,10 +39,10 @@ def _no_store(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+read = Require(ApiScope.HEALTH)
 router = APIRouter(dependencies=[Depends(read), Depends(_no_store)])
 
 
-@router.get("/system/tasks", openapi_extra=read.schema)
 async def system_tasks(session: DbSession, page: Annotated[Page, Query()]) -> SystemTasks:
     scheduled = await tasks.scheduled(session)
     rows = [scheduled[tid] for tid in sorted(scheduled)[page.offset : page.offset + page.limit]]
@@ -51,14 +53,12 @@ async def system_tasks(session: DbSession, page: Annotated[Page, Query()]) -> Sy
     )
 
 
-@router.get("/system/tasks/{task_id}", openapi_extra=read.schema)
 async def system_task(session: DbSession, task_id: str) -> SystemTask:
     task = await tasks.require_task(session, task_id)
     await tasks.checkpoint(session, task)
     return task
 
 
-@router.get("/system/tasks/{task_id}/history", openapi_extra=read.schema)
 async def task_history(
     session: DbSession, task_id: str, page: Annotated[Page, Query()]
 ) -> PaginatedResponse[ScheduledResult]:
@@ -71,7 +71,6 @@ async def health_overview(session: DbSession) -> HealthOverview:
     return await health.overview(session)
 
 
-@router.get("/health/incidents", openapi_extra=read.schema)
 async def incidents(
     session: DbSession, page: Annotated[IncidentPage, Query()]
 ) -> PaginatedResponse[Incident]:
@@ -87,7 +86,6 @@ async def incidents(
     return page.result([health.incident(row) for row in rows], total)
 
 
-@router.get("/health/{component}", openapi_extra=read.schema)
 async def current_checks(
     session: DbSession, component: str, page: Annotated[CheckPage, Query()]
 ) -> ComponentChecks:
@@ -121,7 +119,6 @@ async def current_checks(
     )
 
 
-@router.get("/health/{component}/history", openapi_extra=read.schema)
 async def check_history(
     session: DbSession, component: str, page: Annotated[CheckPage, Query()]
 ) -> PaginatedResponse[Observation]:

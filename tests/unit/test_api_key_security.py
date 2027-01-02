@@ -14,12 +14,12 @@ from pullbox.core.api_keys import (
     API_KEY_HASH_PREFIX,
     API_KEY_LENGTH,
     API_KEY_PREFIX,
+    ApiScope,
     hash_api_key,
     is_well_formed_api_key,
-    legacy_hash_api_key,
     normalize_api_key_name,
 )
-from pullbox.core.exceptions import ValidationError
+from pullbox.core.exceptions import AuthenticationError, ValidationError
 from pullbox.models.user import APIKey, User
 from pullbox.schemas.auth import APIKeyCreate
 from pullbox.services.auth_service import AuthService
@@ -54,12 +54,10 @@ class TestAPIKeyFormat:
 
     @pytest.mark.asyncio
     async def test_malformed_key_does_not_touch_database(self) -> None:
-        user = await AuthService.validate_api_key(
-            cast("AsyncSession", _ExplodingSession()),
-            API_KEY_PREFIX + "short",
-        )
-
-        assert user is None
+        with pytest.raises(AuthenticationError):
+            await AuthService.authorize_scoped_key(
+                cast("AsyncSession", _ExplodingSession()), API_KEY_PREFIX + "short", ()
+            )
 
 
 class TestAPIKeyHashing:
@@ -101,7 +99,7 @@ class TestAPIKeyNameNormalization:
             normalize_api_key_name("x" * 101)
 
     def test_schema_normalizes_api_key_name(self) -> None:
-        body = APIKeyCreate(name="  Kitchen   Display  ")
+        body = APIKeyCreate(scopes=[ApiScope.READ], name="  Kitchen   Display  ")
 
         assert body.name == "Kitchen Display"
 
@@ -110,12 +108,14 @@ class TestAPIKeyExpirationValidation:
     def test_schema_rejects_expiration_dates_before_today(self) -> None:
         with pytest.raises(PydanticValidationError, match="cannot be in the past"):
             APIKeyCreate(
+                scopes=[ApiScope.READ],
                 name="Expired Before Birth",
                 expires_at=datetime.now(UTC) - timedelta(days=1),
             )
 
     def test_schema_allows_current_calendar_date(self) -> None:
         body = APIKeyCreate(
+            scopes=[ApiScope.READ],
             name="Expires Today",
             expires_at=datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0),
         )
@@ -136,6 +136,7 @@ class TestAPIKeyExpirationValidation:
                 db_session,
                 user.id,
                 "Expired Before Birth",
+                scopes=[ApiScope.READ],
                 expires_at=datetime.now(UTC) - timedelta(days=1),
             )
 
@@ -151,6 +152,7 @@ class TestAPIKeyServiceLifecycle:
             db_session,
             user.id,
             "Automation",
+            scopes=[ApiScope.READ],
         )
 
         assert raw_key.startswith(API_KEY_PREFIX)
@@ -170,17 +172,21 @@ class TestAPIKeyServiceLifecycle:
             db_session,
             user.id,
             "Active",
+            scopes=[ApiScope.READ],
         )
 
-        authenticated = await AuthService.validate_api_key(db_session, raw_key)
+        authenticated = await AuthService.authorize_scoped_key(
+            db_session, raw_key, (ApiScope.READ,)
+        )
 
         assert authenticated is not None
-        assert authenticated.id == user.id
+        assert authenticated.user_id == user.id
+        await db_session.flush()
         await db_session.refresh(api_key)
         assert api_key.last_used_at is not None
 
     @pytest.mark.asyncio
-    async def test_validate_legacy_api_key_hash_upgrades_to_hmac(
+    async def test_validate_legacy_api_key_hash_never_upgrades(
         self,
         db_session: AsyncSession,
     ) -> None:
@@ -190,17 +196,17 @@ class TestAPIKeyServiceLifecycle:
         db_session.add(user)
         await db_session.flush()
         raw_key = API_KEY_PREFIX + ("d" * 64)
-        legacy_hash = legacy_hash_api_key(raw_key)
+        legacy_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
         api_key = APIKey(user_id=user.id, key_hash=legacy_hash, name="Legacy")
         db_session.add(api_key)
         await db_session.flush()
 
-        authenticated = await AuthService.validate_api_key(db_session, raw_key)
-
-        assert authenticated is not None
+        with pytest.raises(AuthenticationError):
+            await AuthService.authorize_scoped_key(db_session, raw_key, ())
         await db_session.refresh(api_key)
-        assert api_key.key_hash == hash_api_key(raw_key)
-        assert api_key.key_hash != legacy_hash
+        assert api_key.key_hash == legacy_hash
+        assert api_key.requires_replacement
+        assert api_key.last_used_at is None
 
     @pytest.mark.asyncio
     async def test_revoked_api_key_is_rejected(self, db_session: AsyncSession) -> None:
@@ -213,11 +219,13 @@ class TestAPIKeyServiceLifecycle:
             db_session,
             user.id,
             "Revoked",
+            scopes=[ApiScope.READ],
         )
         api_key.is_active = False
         await db_session.flush()
 
-        assert await AuthService.validate_api_key(db_session, raw_key) is None
+        with pytest.raises(AuthenticationError):
+            await AuthService.authorize_scoped_key(db_session, raw_key, ())
 
     @pytest.mark.asyncio
     async def test_expired_api_key_is_rejected_without_last_used_update(
@@ -233,11 +241,13 @@ class TestAPIKeyServiceLifecycle:
             db_session,
             user.id,
             "Expired",
+            scopes=[ApiScope.READ],
         )
         api_key.expires_at = datetime.now(UTC) - timedelta(days=1)
         await db_session.flush()
 
-        assert await AuthService.validate_api_key(db_session, raw_key) is None
+        with pytest.raises(AuthenticationError):
+            await AuthService.authorize_scoped_key(db_session, raw_key, ())
         await db_session.refresh(api_key)
         assert api_key.last_used_at is None
 
@@ -255,6 +265,7 @@ class TestAPIKeyServiceLifecycle:
             db_session,
             user.id,
             "Persisted",
+            scopes=[ApiScope.READ],
         )
         await db_session.flush()
 

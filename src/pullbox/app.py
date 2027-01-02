@@ -1147,7 +1147,7 @@ def create_app() -> FastAPI:
         )
 
     # ── System endpoints ─────────────────────────────────────────────
-    @app.get("/ping", tags=["system"])
+    @app.get("/ping", include_in_schema=False)
     async def ping() -> dict[str, str]:
         """Unauthenticated health check for Docker HEALTHCHECK and monitoring tools."""
         return {"status": "ok", "service": "pullbox"}
@@ -1164,12 +1164,12 @@ def create_app() -> FastAPI:
     # ── Routes ─────────────────────────────────────────────────────
     from pullbox.api.v1.router import v1_router
     from pullbox.api.v2.contracts import register_errors
-    from pullbox.api.v2.router import v2_router
+    from pullbox.api.v2.router import public_router
     from pullbox.ui.routes import router as ui_router
 
     register_errors(app)
-    app.include_router(v1_router)
-    app.include_router(v2_router)
-    app.include_router(ui_router)
+    app.include_router(v1_router, include_in_schema=False)
+    app.include_router(public_router(reader_enabled=settings.reader_enabled))
+    app.include_router(ui_router, include_in_schema=False)
 
     return app

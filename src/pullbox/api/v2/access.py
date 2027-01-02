@@ -19,8 +19,12 @@ class Require:
         self.scopes = scopes
 
     @property
-    def schema(self) -> dict[str, list[str]]:
-        return {"x-required-scopes": [scope.value for scope in self.scopes]}
+    def schema(self) -> dict[str, object]:
+        names = [scope.value for scope in self.scopes]
+        description = "Requires an API key."
+        if names:
+            description = "Required permissions: " + ", ".join(f"`{name}`" for name in names) + "."
+        return {"x-required-scopes": names, "description": description}
 
     async def __call__(
         self, session: DbSession, key: Annotated[str | None, Security(_header)]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from datetime import UTC, datetime
 
 import pytest
@@ -14,7 +13,7 @@ from pullbox.models import Base
 from pullbox.models.issue import Issue, IssueStatus, IssueType
 from pullbox.models.pending_match import PendingMatch, PendingMatchStatus
 from pullbox.models.series import Series, SeriesStatus, SeriesType
-from pullbox.models.user import APIKey, User
+from tests.fixtures.browser_session import browser_headers
 
 
 @pytest.fixture
@@ -28,34 +27,19 @@ async def _db_factory() -> async_sessionmaker[AsyncSession]:
 
 
 @pytest.fixture
-async def _api_key_header(
+async def session_headers(
     _db_factory: async_sessionmaker[AsyncSession],
     seeded_user_password_hash: str,
-) -> str:
-    raw_key = "pb_k1_" + "c" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with _db_factory() as session:
-        user = User(
-            username="interventionhistoryapiuser",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(
-            APIKey(
-                user_id=user.id,
-                key_hash=key_hash,
-                name="intervention-history-api-test",
-            )
-        )
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(
+        _db_factory, "interventionhistoryapiuser", seeded_user_password_hash
+    )
 
 
 @pytest.fixture
 async def client(
     _db_factory: async_sessionmaker[AsyncSession],
-    _api_key_header: str,
+    session_headers: dict[str, str],
 ) -> AsyncClient:
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
@@ -79,7 +63,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": _api_key_header},
+        headers=session_headers,
     ) as ac:
         yield ac
 

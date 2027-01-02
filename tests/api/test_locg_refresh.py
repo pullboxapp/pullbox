@@ -847,7 +847,7 @@ async def test_noninteractive_calls_never_request_locg(
     result = await unauthenticated_client.post(
         f"/api/v1/series/{sid}/refresh", headers={"X-API-Key": sec_api_key}
     )
-    assert result.status_code == 409, result.text
+    assert result.status_code == 401, result.text
     async with sec_db() as db:
         with pytest.raises(SeriesRefreshError, match="complete issue catalog"):
             await refresh_scheduled_series(db, sid)

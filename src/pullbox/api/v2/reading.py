@@ -130,7 +130,6 @@ async def _open(
     return source, manifest
 
 
-@router.get("/reader/issues/{issue_id}/manifest", openapi_extra=read.schema)
 async def reader_manifest(
     request: Request, session: DbSession, key: Reader, issue_id: RecordId
 ) -> ReadingManifest:
@@ -154,17 +153,14 @@ async def reader_manifest(
     )
 
 
-@router.get("/reader/series/{series_id}/bookmark", openapi_extra=read.schema)
 async def series_bookmark(session: DbSession, key: Reader, series_id: RecordId) -> Bookmark:
     return await reading.bookmark(session, key.user_id, series_id, arc=False)
 
 
-@router.get("/reader/story-arcs/{arc_id}/bookmark", openapi_extra=read.schema)
 async def arc_bookmark(session: DbSession, key: Reader, arc_id: RecordId) -> Bookmark:
     return await reading.bookmark(session, key.user_id, arc_id, arc=True)
 
 
-@router.put("/reader/series/{series_id}/bookmark", openapi_extra=write.schema)
 async def set_series_bookmark(
     session: DbSession, key: Writer, series_id: RecordId, body: SaveSeries
 ) -> Bookmark:
@@ -172,7 +168,6 @@ async def set_series_bookmark(
     return await reading.save_position(session, key.user_id, body.issue_id, target)
 
 
-@router.put("/reader/story-arcs/{arc_id}/bookmark", openapi_extra=write.schema)
 async def set_arc_bookmark(
     session: DbSession, key: Writer, arc_id: RecordId, body: SaveArc
 ) -> Bookmark:
@@ -182,7 +177,6 @@ async def set_arc_bookmark(
     return await reading.save_position(session, key.user_id, body.issue_id, target)
 
 
-@router.put("/reader/issues/{issue_id}/progress", openapi_extra=write.schema)
 async def progress(
     request: Request, session: DbSession, key: Writer, issue_id: RecordId, body: Progress
 ) -> SavedProgress:

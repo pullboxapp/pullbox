@@ -18,7 +18,6 @@ Run:
 
 from __future__ import annotations
 
-import hashlib
 import os
 import sys
 from typing import TYPE_CHECKING
@@ -35,7 +34,7 @@ from pullbox.models.download import (
 )
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
-from pullbox.models.user import APIKey, User
+from tests.fixtures.browser_session import browser_headers
 from tests.sqlite_schema import create_test_schema
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -63,31 +62,19 @@ async def db_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]
 
 
 @pytest.fixture
-async def api_key(
+async def session_headers(
     db_factory: async_sessionmaker[AsyncSession],
     seeded_user_password_hash: str,
-) -> str:
-    """Create a test user + API key, return the raw key string."""
-    raw_key = "pb_k1_" + "c" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with db_factory() as session:
-        user = User(
-            username="clearuser",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(APIKey(user_id=user.id, key_hash=key_hash, name="clear-test"))
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(db_factory, "clearuser", seeded_user_password_hash)
 
 
 @pytest.fixture
 async def client(
     db_factory: async_sessionmaker[AsyncSession],
-    api_key: str,
+    session_headers: dict[str, str],
 ) -> AsyncGenerator[AsyncClient, None]:
-    """HTTP client authenticated via API key (bypasses CSRF)."""
+    """HTTP client with an authenticated browser session."""
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
     from pullbox.app import create_app
@@ -110,7 +97,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": api_key},
+        headers=session_headers,
     ) as ac:
         yield ac
 

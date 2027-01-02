@@ -24,7 +24,7 @@ from pullbox.models.import_job import (
     ImportSeriesStatus,
     ImportSourceType,
 )
-from tests.api.test_import_api import _api_key_header, _db_factory, client  # noqa: F401
+from tests.api.test_import_api import _db_factory, client, session_headers  # noqa: F401
 from tests.catalog_fixtures import build_snapshot
 
 if TYPE_CHECKING:
@@ -195,7 +195,8 @@ async def test_manual_match_keeps_only_verified_targets(
 
     file_id, sibling_before = await review()
     if ids == (100, 101):
-        del client.headers["X-Api-Key"]
+        del client.headers["Cookie"]
+        del client.headers["X-CSRF-Token"]
         login = await client.post(
             "/api/v1/auth/login", json={"username": "importuser", "password": "Test@1234"}
         )

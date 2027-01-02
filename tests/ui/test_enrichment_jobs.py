@@ -212,7 +212,7 @@ async def test_run_history_is_hidden_for_api_key_requests(
     path = await whole(authenticated_client, await seed(sec_db))
     assert path in (await authenticated_client.get(URL)).text
     response = await unauthenticated_client.get(URL, headers={"X-API-Key": sec_api_key})
-    assert response.status_code == 200
+    assert response.status_code == 401
     assert path not in response.text and 'id="enrichment-runs"' not in response.text
 
 

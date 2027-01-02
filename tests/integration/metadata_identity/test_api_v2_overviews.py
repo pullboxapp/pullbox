@@ -1,20 +1,17 @@
 """Phase 15: read-only library summaries and local release discovery."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
 
 from sqlalchemy import select
 
 from pullbox.core.metadata_identity import IdentityEvidenceKind, IdentityNamespace
 from pullbox.core.metadata_identity_state import IdentityVerificationState
 from pullbox.models import Issue, IssueStatus, Series, SeriesExternalIdentity
-from pullbox.models.dashboard import DashboardMetricRollup, DashboardStorageSnapshot
 from pullbox.models.whats_new import WhatsNewReleaseCache
-from pullbox.services.dashboard_intelligence_service import DashboardIntelligenceService
 from pullbox.services.whats_new_cache_service import WhatsNewCacheService
+from tests.integration.metadata_identity.test_api_v2_foundation import access as access
 from tests.integration.metadata_identity.test_api_v2_foundation import issue_key
-from tests.integration.metadata_identity.test_api_v2_metadata import access as access
-from tests.integration.metadata_identity.test_api_v2_metadata import sec_db as sec_db
+from tests.integration.metadata_identity.test_api_v2_foundation import sec_db as sec_db
 from tests.integration.metadata_identity.test_whats_new_issue_state import (
     DAY,
     add_file,
@@ -23,19 +20,17 @@ from tests.integration.metadata_identity.test_whats_new_issue_state import (
 )
 
 pytest_plugins = ["conftest_security"]
-ROUTES = ("/dashboard", "/pull-list", "/whats-new")
+ROUTES = ("/pull-list", "/whats-new")
 
 
 async def test_overview_grants_and_no_commands(authenticated_client, unauthenticated_client):
     guest = unauthenticated_client
-    key, _ = await issue_key(authenticated_client, ["read"])
-    other, _ = await issue_key(authenticated_client, ["reading:read", "admin"])
+    key, _ = await issue_key(authenticated_client, ["library:read"])
+    other, _ = await issue_key(authenticated_client, ["reading:read"])
     ops = (await guest.get("/api/v2/capabilities", headers=key)).json()["operations"]
     for suffix in ROUTES:
         path = "/api/v2" + suffix
         expected = ["GET " + path]
-        if suffix == "/whats-new":
-            expected.append("GET " + path + "/watches")
         assert sorted(op for op in ops if op.split(" ")[1].startswith(path)) == expected
         assert (await authenticated_client.get(path)).status_code == 401
         assert (await guest.get(path, headers=other)).status_code == 403
@@ -45,33 +40,8 @@ async def test_overview_grants_and_no_commands(authenticated_client, unauthentic
         assert result.status_code == 200 and "no-store" in result.headers["cache-control"]
 
 
-async def test_dashboard_summary_matches_registered_files_without_writes(
-    access, sec_db, tmp_path, monkeypatch
-):
-    call, _ = access
-    async with sec_db.begin() as db:
-        root, series, issue = await prepare(db, tmp_path / "private-value")
-        series.monitored = True
-        await add_file(db, root, issue)
-        db.add(Issue(series_id=series.id, issue_number=4, status=IssueStatus.WANTED))
-    for name in ("_ensure_daily_storage_snapshot", "_persist_rollups"):
-        monkeypatch.setattr(
-            DashboardIntelligenceService, name, AsyncMock(side_effect=AssertionError)
-        )
-    data = await call("/dashboard", key="read")
-    assert data["library"]["total"] == 2
-    assert data["library"]["owned"] == data["library"]["wanted"] == 1
-    assert data["library"]["size_bytes"] == 10
-    assert data["live_pulse"]["active_downloads"] == 0
-    assert not {"storage", "reading", "recent_activity", "files"} & data.keys()
-    assert all(set(row) == {"key", "state", "score"} for row in data["priorities"])
-    async with sec_db() as db:
-        assert await db.scalar(select(DashboardStorageSnapshot)) is None
-        assert await db.scalar(select(DashboardMetricRollup)) is None
-
-
 async def test_pull_list_uses_real_ownership_and_keeps_paused_reviews(access, sec_db, tmp_path):
-    call, _ = access
+    call = access
     async with sec_db.begin() as db:
         root, series, issue = await prepare(db, tmp_path)
         series.monitored = True
@@ -132,7 +102,7 @@ def listing(**kw):
 
 
 async def test_empty_stale_and_historical_feeds_do_not_trigger_refresh(access, sec_db):
-    call, _ = access
+    call = access
     for window in ("current", "upcoming"):
         empty = await call("/whats-new?window=" + window, key="read")
         assert empty["cache"]["status"] == "missing" and empty["items"] == []
@@ -158,7 +128,7 @@ async def test_empty_stale_and_historical_feeds_do_not_trigger_refresh(access, s
 
 
 async def test_release_groups_before_paging_and_verifies_library_identity(access, sec_db, tmp_path):
-    call, _ = access
+    call = access
     primary = listing()
     variant = listing(
         locg_issue_id=8204876,
@@ -195,7 +165,7 @@ async def test_release_groups_before_paging_and_verifies_library_identity(access
 
 
 async def test_upcoming_date_filter_uses_week_not_individual_store_day(access, sec_db):
-    call, _ = access
+    call = access
     day = DAY.isoformat()
     later = (DAY + timedelta(days=7)).isoformat()
     weeks = [

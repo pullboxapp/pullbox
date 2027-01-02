@@ -10,7 +10,6 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from pullbox.config import PullboxSettings, get_settings
-from pullbox.core.api_keys import SCOPED_KEY_PREFIX
 from pullbox.core.config_resolver import get_int_setting, load_system_config_values
 from pullbox.core.exceptions import AuthenticationError
 from pullbox.core.local_auth_bypass import (
@@ -162,12 +161,12 @@ async def get_current_user(
     x_api_key: Annotated[str | None, Header()] = None,
     pullbox_session: Annotated[str | None, Cookie(alias=SESSION_COOKIE_NAME)] = None,
 ) -> User | None:
-    """Resolve the current user from session cookie, API key, or local bypass.
+    """Resolve the current user from a browser session or local bypass.
 
     Returns None if no valid credentials are provided.
     """
-    # A scoped credential cannot become a legacy user via a session or LAN bypass.
-    if x_api_key and x_api_key.startswith(SCOPED_KEY_PREFIX):
+    # API credentials never authorize web, v1 or stream routes, even on the LAN.
+    if x_api_key is not None:
         return None
     auth_start = time.monotonic()
     auth_config = await load_system_config_values(
@@ -218,15 +217,6 @@ async def get_current_user(
                     request.state.csrf_token = csrf if isinstance(csrf, str) else None
                     await _prime_sidebar_context(request, session)
                     return user
-
-    # Try API key header
-    if x_api_key:
-        user = await AuthService.validate_api_key(session, x_api_key)
-        if user is not None:
-            request.state.auth_method = "api_key"
-            request.state.csrf_token = None
-            await _prime_sidebar_context(request, session)
-            return user
 
     # Try local auth bypass
     settings = get_settings()

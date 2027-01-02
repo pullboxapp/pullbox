@@ -1,4 +1,4 @@
-"""Exercise both API versions against the same disposable library."""
+"""Public API permissions and browser isolation on disposable libraries."""
 
 import sys
 from datetime import UTC, datetime, timedelta
@@ -18,8 +18,7 @@ from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 pytest_plugins = ["conftest_security"]
 
-KEYS = "/api/v2/auth/apikeys"
-LEGACY = "/api/v1/auth/apikeys"
+KEYS = "/api/v1/auth/apikeys"
 CAPABILITIES = "/api/v2/capabilities"
 STATS = "/api/v2/library/stats"
 
@@ -42,18 +41,45 @@ async def issue_key(client, scopes):
     assert response.status_code == 201
     assert "no-store" in response.headers["cache-control"].split(", ")
     data = response.json()
-    assert data["key"].startswith("pb_k2_")
+    assert data["key"].startswith("pb_k3_")
     assert data["api_key"]["scopes"] == scopes
     return {"X-API-Key": data["key"]}, data["api_key"]["id"]
 
 
-async def test_versions_and_revocation(authenticated_client, unauthenticated_client, sec_api_key):
+@pytest.fixture
+async def access(unauthenticated_client, authenticated_client):
+    keys = {}
+    for name, scope in (("read", "library:read"), ("health", "health:read")):
+        keys[name], _ = await issue_key(authenticated_client, [scope])
+
+    async def call(path, *, key="read", status=200):
+        response = await unauthenticated_client.get("/api/v2" + path, headers=keys[key])
+        assert response.status_code == status
+        for hidden in (
+            "review_key",
+            "file_hash",
+            "source_digest",
+            "file_path",
+            "/reference/original",
+            "fingerprint",
+            "private-value",
+        ):
+            assert hidden not in response.text
+        return response.json()
+
+    return call
+
+
+async def test_versions_and_revocation(
+    authenticated_client, unauthenticated_client, retired_api_key
+):
     browser, client = authenticated_client, unauthenticated_client
-    legacy = {"X-API-Key": sec_api_key}
-    old = await client.get("/api/v1/library/stats", headers=legacy)
+    legacy = {"X-API-Key": retired_api_key}
+    assert (await client.get("/api/v1/library/stats", headers=legacy)).status_code == 401
+    old = await browser.get("/api/v1/library/stats")
     assert old.status_code == 200
     assert (await client.get(STATS, headers=legacy)).status_code == 401
-    key, kid = await issue_key(browser, ["read"])
+    key, kid = await issue_key(browser, ["library:read"])
     assert (await browser.get(STATS)).status_code == 401
     assert (await browser.get("/api/v1/library/stats", headers=key)).status_code == 401
     operations = (await client.get(CAPABILITIES, headers=key)).json()["operations"]
@@ -68,20 +94,21 @@ async def test_versions_and_revocation(authenticated_client, unauthenticated_cli
     assert (await client.get("/api/v1/library/stats", headers=key)).status_code == 401
     stats = await client.get(STATS, headers=key)
     assert stats.status_code == 200 and stats.json() == old.json()
-    registry = await browser.get(LEGACY)
+    registry = await browser.get(KEYS)
     assert key["X-API-Key"] not in registry.text and "key_hash" not in registry.text
-    assert {k["id"]: k.get("scopes") for k in registry.json()}[kid] == ["read"]
-    assert "scopes" not in next(k for k in registry.json() if k["id"] != kid)
-    assert (await browser.delete(f"{LEGACY}/{kid}", headers=csrf(browser))).status_code == 204
+    assert {k["id"]: k.get("scopes") for k in registry.json()}[kid] == ["library:read"]
+    assert next(k for k in registry.json() if k["id"] != kid)["requires_replacement"]
+    assert not next(k for k in registry.json() if k["id"] == kid)["requires_replacement"]
+    assert (await browser.delete(f"{KEYS}/{kid}", headers=csrf(browser))).status_code == 204
     assert (await client.get(STATS, headers=key)).status_code == 401
-    assert (await client.get("/api/v1/library/stats", headers=legacy)).status_code == 200
+    assert (await client.get("/api/v1/library/stats", headers=legacy)).status_code == 401
 
 
 async def test_independent_grants_and_expiration(
     authenticated_client, unauthenticated_client, sec_db
 ):
     client = unauthenticated_client
-    for grant in ("metadata:write", "acquisition:write", "library:write", "admin"):
+    for grant in ("health:read", "reading:read"):
         key, kid = await issue_key(authenticated_client, [grant])
         denied = await client.get(STATS, headers=key)
         assert denied.status_code == 403
@@ -90,10 +117,13 @@ async def test_independent_grants_and_expiration(
             assert (await db.get(APIKey, kid)).last_used_at is None
         info = (await client.get(CAPABILITIES, headers=key)).json()
         assert info["scopes"] == [grant]
-        assert info["operations"] == [f"GET {CAPABILITIES}"]
-        assert (await client.get(LEGACY, headers=key)).status_code == 401
+        assert f"GET {CAPABILITIES}" in info["operations"]
+        assert f"GET {STATS}" not in info["operations"]
+        assert ("GET /api/v2/health" in info["operations"]) == (grant == "health:read")
+        assert ("GET /api/v2/reading" in info["operations"]) == (grant == "reading:read")
+        assert (await client.get(KEYS, headers=key)).status_code == 401
         assert (
-            await client.post(KEYS, headers=key, json={"name": "x", "scopes": ["read"]})
+            await client.post(KEYS, headers=key, json={"name": "x", "scopes": ["library:read"]})
         ).status_code == 401
         async with sec_db.begin() as db:
             record = await db.get(APIKey, kid)
@@ -105,14 +135,14 @@ async def test_independent_grants_and_expiration(
 async def test_invalid_saved_permissions_and_disabled_owner(
     authenticated_client, unauthenticated_client, sec_db
 ):
-    key, kid = await issue_key(authenticated_client, ["read"])
-    for bad in (None, [], ["read", "unknown"], ["read", "read"], {"read": True}):
+    key, kid = await issue_key(authenticated_client, ["library:read"])
+    for bad in (None, [], ["read", "unknown"], ["library:read", "library:read"], {"read": True}):
         async with sec_db.begin() as db:
             (await db.get(APIKey, kid)).scopes = bad
         assert (await unauthenticated_client.get(CAPABILITIES, headers=key)).status_code == 401
     async with sec_db.begin() as db:
         record = await db.get(APIKey, kid)
-        record.scopes = ["read"]
+        record.scopes = ["library:read"]
         (await db.get(User, record.user_id)).is_active = False
     assert (await unauthenticated_client.get(STATS, headers=key)).status_code == 401
 
@@ -151,30 +181,35 @@ async def test_explicit_operator_scope_selection(
     for fields in (
         {},
         {"scopes": []},
-        {"scopes": ["read", "read"]},
+        {"scopes": ["library:read", "library:read"]},
         {"scopes": ["invalid-grant"]},
-        {"scopes": ["read"], "unknown": True},
+        {"scopes": ["reading:write"]},
+        {"scopes": ["read"]},
+        {"scopes": ["admin"]},
+        {"scopes": ["library:read"], "unknown": True},
         {"scopes": None},
     ):
         result = await client.post(KEYS, headers=csrf(client), json={"name": "test", **fields})
         assert result.status_code == 422
-        assert result.json()["error"]["code"] == "VALIDATION_ERROR"
-        assert "invalid-grant" not in result.text
-    body = {"name": "Test", "scopes": ["read"]}
+    body = {"name": "Test", "scopes": ["library:read"]}
     assert (await client.post(KEYS, json=body)).status_code == 403
-    assert (await client.post(LEGACY, headers=csrf(client), json=body)).status_code == 422
+    assert (
+        await client.post("/api/v2/auth/apikeys", headers=csrf(client), json=body)
+    ).status_code == 404
     async with sec_db() as db:
         assert await db.scalar(select(APIKey.id)) is None
-    key, _ = await issue_key(client, ["read", "metadata:write"])
+    key, _ = await issue_key(client, ["library:read", "health:read"])
     assert (await unauthenticated_client.get(STATS, headers=key)).status_code == 200
 
 
 async def test_v2_contract_and_v1_isolation(sec_app, unauthenticated_client, sec_api_key):
     client = unauthenticated_client
+    response = await client.get(CAPABILITIES, headers={"X-API-Key": sec_api_key})
+    assert response.status_code == 200
     paths = sec_app.openapi()["paths"]
     assert KEYS not in paths
     operation = paths[STATS]["get"]
-    assert operation["security"] and operation["x-required-scopes"] == ["read"]
+    assert operation["security"] and operation["x-required-scopes"] == ["library:read"]
     assert set(operation["responses"]) >= {"200", "401", "403", "409", "422", "429"}
     for result, status in (
         (await client.get(STATS), 401),
@@ -187,7 +222,7 @@ async def test_v2_contract_and_v1_isolation(sec_app, unauthenticated_client, sec
     assert (await client.get("/api/v1/unknown")).json() == {"detail": "Not Found"}
 
 
-async def test_v1_list_preserves_catalog_state(unauthenticated_client, sec_api_key, sec_db):
+async def test_v1_list_preserves_catalog_state(authenticated_client, sec_db):
     now = datetime.now(UTC)
     async with sec_db.begin() as db:
         for state in IssueCatalogState:
@@ -203,15 +238,60 @@ async def test_v1_list_preserves_catalog_state(unauthenticated_client, sec_api_k
                     else None,
                 )
             )
-    headers = {"X-API-Key": sec_api_key}
-    page = (await unauthenticated_client.get("/api/v1/series", headers=headers)).json()
+    page = (await authenticated_client.get("/api/v1/series")).json()
     assert page["total"] == len(IssueCatalogState)
     for row in page["items"]:
-        detail = (
-            await unauthenticated_client.get(f"/api/v1/series/{row['id']}", headers=headers)
-        ).json()
+        detail = (await authenticated_client.get(f"/api/v1/series/{row['id']}")).json()
         assert row["issue_catalog_state"] == row["title"]
         assert row["issue_catalog_last_checked_at"]
         for field in row:
             if field.startswith("issue_catalog_"):
                 assert row[field] == detail[field]
+
+
+async def test_existing_scoped_keys_require_replacement(
+    authenticated_client, unauthenticated_client, sec_db, sec_user
+):
+    from pullbox.core.api_keys import hash_api_key
+
+    raw = "pb_k2_" + "b" * 64
+    async with sec_db.begin() as db:
+        db.add(
+            APIKey(
+                user_id=sec_user.id,
+                name="Old reader",
+                key_hash="pb_kh2_" + hash_api_key(raw).split("_")[-1],
+                scopes=["reading:read"],
+            )
+        )
+    key = {"X-API-Key": raw}
+    assert (await unauthenticated_client.get(CAPABILITIES, headers=key)).status_code == 401
+    assert (await authenticated_client.get("/api/v1/series", headers=key)).status_code == 401
+    (old,) = (await authenticated_client.get(KEYS)).json()
+    assert old["requires_replacement"] and "key_hash" not in old
+    assert (
+        await authenticated_client.delete(f"{KEYS}/{old['id']}", headers=csrf(authenticated_client))
+    ).status_code == 204
+
+
+async def test_retired_routes_are_not_just_hidden(authenticated_client, unauthenticated_client):
+    key, _ = await issue_key(
+        authenticated_client, ["library:read", "health:read", "reading:read", "reading:write"]
+    )
+    for verb, path in (
+        ("GET", "/dashboard"),
+        ("GET", "/downloads/queue"),
+        ("GET", "/system/tasks"),
+        ("GET", "/health/incidents"),
+        ("POST", "/import/scans"),
+        ("PUT", "/reader/issues/1/progress"),
+    ):
+        assert (
+            await unauthenticated_client.request(verb, "/api/v2" + path, headers=key)
+        ).status_code == 404
+    assert (await unauthenticated_client.patch("/api/v2/series/1", headers=key)).status_code == 405
+    assert (await unauthenticated_client.get("/api/v2/health", headers=key)).status_code == 200
+    assert (
+        len((await unauthenticated_client.get(CAPABILITIES, headers=key)).json()["operations"])
+        == 16
+    )

@@ -211,11 +211,11 @@ class TestApiKeyRouteFunctions:
 
             created = await auth_api.create_api_key(
                 _request(path="/api/v1/auth/apikeys"),
-                APIKeyCreate(name=" Created Key "),
+                APIKeyCreate(name=" Created Key ", scopes=["library:read"]),
                 user,  # type: ignore[arg-type]
                 session,
             )
-            assert created.key.startswith("pb_k1_")
+            assert created.key.startswith("pb_k3_")
             assert created.api_key.name == "Created Key"
 
             await auth_api.deactivate_api_key(

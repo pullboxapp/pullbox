@@ -6,25 +6,45 @@ import hashlib
 import hmac
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Literal, get_args
 
 from pullbox.core.config_resolver import get_application_secret
 
-API_KEY_HASH_PREFIX = "pb_kh2_"
-API_KEY_PREFIX = "pb_k1_"
-SCOPED_KEY_PREFIX = "pb_k2_"
+# A new envelope and hash marker retire both previous key generations without
+# changing stored rows or granting permissions to an existing credential.
+API_KEY_HASH_PREFIX = "pb_kh3_"
+API_KEY_PREFIX = "pb_k3_"
 API_KEY_RANDOM_HEX_CHARS = 64
 API_KEY_LENGTH = len(API_KEY_PREFIX) + API_KEY_RANDOM_HEX_CHARS
 MAX_API_KEY_NAME_LENGTH = 100
 
 
 class ApiScope(StrEnum):
-    READ = "read"
+    READ = "library:read"
+    HEALTH = "health:read"
     READING_READ = "reading:read"
     READING_WRITE = "reading:write"
+    # Historical labels referenced by disconnected workflow modules only.
     METADATA = "metadata:write"
     ACQUISITION = "acquisition:write"
     LIBRARY = "library:write"
     ADMIN = "admin"
+
+
+PublicScope = Literal[ApiScope.READ, ApiScope.HEALTH, ApiScope.READING_READ, ApiScope.READING_WRITE]
+PUBLIC_SCOPES: tuple[PublicScope, ...] = get_args(PublicScope)
+
+
+def checked_grants(values: object) -> tuple[PublicScope, ...]:
+    if not isinstance(values, list) or not values:
+        raise ValueError("Choose at least one permission.")
+    if any(not isinstance(v, str) or v not in PUBLIC_SCOPES for v in values):
+        raise ValueError("Unsupported permission.")
+    if len(set(values)) != len(values):
+        raise ValueError("Choose each permission once.")
+    if ApiScope.READING_WRITE in values and ApiScope.READING_READ not in values:
+        raise ValueError("Updating reading activity also requires reading access.")
+    return tuple(next(scope for scope in PUBLIC_SCOPES if scope == v) for v in values)
 
 
 def hash_api_key(raw_key: str) -> str:
@@ -35,26 +55,6 @@ def hash_api_key(raw_key: str) -> str:
         hashlib.sha256,
     ).hexdigest()
     return f"{API_KEY_HASH_PREFIX}{digest}"
-
-
-def legacy_hash_api_key(raw_key: str) -> str:
-    """Return the legacy unpeppered API-key hash for compatibility upgrades."""
-    # Legacy rows from pre-public builds used a deterministic SHA-256 lookup hash.
-    # Keep this only for one-time validation and upgrade to the HMAC form.
-    # codeql[py/weak-sensitive-data-hashing]
-    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
-
-
-def api_key_hash_candidates(raw_key: str) -> tuple[str, ...]:
-    """Return lookup hashes in preferred order for an API key."""
-    current_hash = hash_api_key(raw_key)
-    legacy_hash = legacy_hash_api_key(raw_key)
-    return (current_hash, legacy_hash)
-
-
-def is_legacy_api_key_hash(key_hash: str) -> bool:
-    """Return whether a stored API-key hash uses the legacy format."""
-    return not key_hash.startswith(API_KEY_HASH_PREFIX)
 
 
 def is_well_formed_api_key(raw_key: str) -> bool:

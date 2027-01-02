@@ -19,6 +19,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from pullbox.core.api_keys import ApiScope
+from pullbox.core.exceptions import AuthenticationError
 from pullbox.models.user import APIKey, User
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from tests.sqlite_schema import create_test_schema
@@ -159,7 +161,7 @@ class TestAPIKeyAuthentication:
     """API key authentication via X-API-Key header."""
 
     @pytest.mark.asyncio
-    async def test_valid_api_key_authenticates(
+    async def test_retired_api_key_cannot_authenticate(
         self,
         unauth_client: AsyncClient,
         _test_db: async_sessionmaker[AsyncSession],
@@ -180,7 +182,7 @@ class TestAPIKeyAuthentication:
             "/api/v1/series",
             headers={"X-API-Key": raw_key},
         )
-        assert resp.status_code == 200
+        assert resp.status_code == 401
 
     @pytest.mark.asyncio
     async def test_expired_api_key_rejected(
@@ -189,21 +191,14 @@ class TestAPIKeyAuthentication:
         test_user: User,
     ) -> None:
         """Expired API keys should not authenticate."""
-        raw_key = "pb_k1_" + "c" * 64
-        key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
-        async with _test_db() as session:
-            api_key = APIKey(
-                user_id=test_user.id,
-                key_hash=key_hash,
-                name="expired-key",
-                expires_at=datetime.now(UTC) - timedelta(days=1),
+        async with _test_db.begin() as session:
+            raw_key, key = await AuthService.generate_api_key(
+                session, test_user.id, "expired-key", scopes=[ApiScope.READ]
             )
-            session.add(api_key)
-            await session.commit()
-
+            key.expires_at = datetime.now(UTC) - timedelta(days=1)
         async with _test_db() as session:
-            user = await AuthService.validate_api_key(session, raw_key)
-            assert user is None
+            with pytest.raises(AuthenticationError):
+                await AuthService.authorize_scoped_key(session, raw_key, ())
 
     @pytest.mark.asyncio
     async def test_invalid_api_key_rejected(
@@ -230,14 +225,14 @@ class TestAPIKeyManagementSecurity:
 
         resp = await auth_client.post(
             "/api/v1/auth/apikeys",
-            json={"name": "  Nightly\nAutomation\tKey  "},
+            json={"scopes": ["library:read"], "name": "  Nightly\nAutomation\tKey  "},
             headers={"X-CSRF-Token": csrf},
         )
 
         assert resp.status_code == 201
         body = resp.json()
         raw_key = body["key"]
-        assert raw_key.startswith("pb_k1_")
+        assert raw_key.startswith("pb_k3_")
         assert body["api_key"]["name"] == "Nightly Automation Key"
         assert "key_hash" not in body["api_key"]
         assert raw_key not in str(body["api_key"])
@@ -256,7 +251,7 @@ class TestAPIKeyManagementSecurity:
         csrf = _csrf_from_client(auth_client)
         create_resp = await auth_client.post(
             "/api/v1/auth/apikeys",
-            json={"name": "List Safety"},
+            json={"name": "List Safety", "scopes": ["health:read"]},
             headers={"X-CSRF-Token": csrf},
         )
         assert create_resp.status_code == 201

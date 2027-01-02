@@ -230,6 +230,11 @@ async def test_refresh_sidecar_boundaries(
     if scenario == "unsafe-json":
         sidecar.write_bytes(b"invalid original")
     result = await client.post(f"/api/v1/series/{series_id}/refresh", headers=headers)
+    if scenario == "api-key":
+        assert result.status_code == 401 and not sidecar.exists()
+        async with sec_db() as session:
+            assert (await session.get(Series, series_id)).title == "Test series"
+        return
     assert result.status_code == (409 if scenario == "refresh-failed" else 200), result.text
     async with sec_db() as session:
         title = (await session.get(Series, series_id)).title

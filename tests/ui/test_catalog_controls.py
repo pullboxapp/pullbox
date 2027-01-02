@@ -154,7 +154,7 @@ async def test_api_keys_cannot_start_catalog_download(
     readable = await unauthenticated_client.get(
         "/api/v1/catalog", headers={"X-Api-Key": sec_api_key}
     )
-    assert readable.status_code == 200
+    assert readable.status_code == 401
     response = await unauthenticated_client.post(
         "/api/v1/catalog/sync", headers={"X-Api-Key": sec_api_key}
     )

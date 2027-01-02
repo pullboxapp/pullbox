@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import zipfile
 from datetime import UTC, datetime, timedelta
@@ -34,13 +33,14 @@ from pullbox.models.download import DownloadClientType, DownloadHistory, Downloa
 from pullbox.models.indexer import IndexerConfig, IndexerSource, IndexerType
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.series import Series
-from pullbox.models.user import APIKey, User
+from pullbox.models.user import User
 from pullbox.providers.airdcpp.errors import AirDcppUnavailableError
 from pullbox.providers.airdcpp.supervisor import AirDcppSupervisorState
 from pullbox.providers.download.qbittorrent import QBittorrentError
 from pullbox.providers.indexer.newznab import NewznabError
 from pullbox.providers.indexer.prowlarr import ProwlarrError
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
+from tests.fixtures.browser_session import browser_headers
 from tests.sqlite_schema import create_test_schema
 
 if TYPE_CHECKING:
@@ -61,27 +61,16 @@ async def db_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]
 
 
 @pytest.fixture
-async def api_key(
+async def session_headers(
     db_factory: async_sessionmaker[AsyncSession], seeded_user_password_hash: str
-) -> str:
-    raw_key = "pb_k1_" + "a" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with db_factory() as session:
-        user = User(
-            username="downloadsapi",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(APIKey(user_id=user.id, key_hash=key_hash, name="downloads-api-test"))
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(db_factory, "downloadsapi", seeded_user_password_hash)
 
 
 @pytest.fixture
 async def client(
     db_factory: async_sessionmaker[AsyncSession],
-    api_key: str,
+    session_headers: dict[str, str],
 ) -> AsyncGenerator[AsyncClient, None]:
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
@@ -105,7 +94,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": api_key},
+        headers=session_headers,
     ) as ac:
         yield ac
 
@@ -394,7 +383,7 @@ class TestDownloadPostProcessingRetry:
             token = AuthService.create_session_token(user.id, user.session_version)
         csrf = AuthService.get_csrf_token_from_session(token)
         assert csrf is not None
-        client.headers.pop("X-Api-Key")
+        client.headers.pop("Cookie")
         client.cookies.set(SESSION_COOKIE_NAME, token)
         response = await client.post(
             f"/api/v1/downloads/{download_id}/file-metadata/preview",
@@ -440,7 +429,7 @@ class TestDownloadPostProcessingRetry:
                 f"exceeds limit ({limit:,} bytes)"
             ),
         )
-        client.headers.pop("X-Api-Key")
+        client.headers.pop("Cookie")
         client.cookies.set(SESSION_COOKIE_NAME, token)
         scheduler = MagicMock()
 

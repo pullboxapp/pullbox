@@ -15,7 +15,6 @@ Run:
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -43,7 +42,7 @@ from pullbox.models.download import DownloadClientType, DownloadHistory, Downloa
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot
 from pullbox.models.series import Series, SeriesStatus, SeriesType
-from pullbox.models.user import APIKey, User
+from pullbox.models.user import User
 from pullbox.providers.airdcpp.supervisor import AirDcppSupervisorState
 from pullbox.providers.base import ReleaseResult
 from pullbox.providers.direct.contract import DirectCandidate, DirectParsedCandidate
@@ -60,6 +59,7 @@ from pullbox.services.direct_search_coordinator import (
     DirectValidatedCandidate,
 )
 from pullbox.services.release_validator import ReleaseValidator
+from tests.fixtures.browser_session import browser_headers
 from tests.sqlite_schema import create_test_schema
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -140,7 +140,7 @@ async def test_manual_direct_connect_status_and_stream_are_independent_of_indexe
         status = await client.get(f"/htmx/issues/{issue_id}/dc-search-status")
         stream = await client.get(
             f"/htmx/issues/{issue_id}/dc-search-results",
-            headers={"Accept": "text/event-stream", "X-Api-Key": client.headers["X-Api-Key"]},
+            headers={"Accept": "text/event-stream", "Cookie": client.headers["Cookie"]},
         )
 
     assert status.status_code == 200
@@ -200,31 +200,19 @@ async def _db_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None
 
 
 @pytest.fixture
-async def _api_key_header(
+async def session_headers(
     _db_factory: async_sessionmaker[AsyncSession],
     seeded_user_password_hash: str,
-) -> str:
-    """Create a test user + API key, return the raw key string."""
-    raw_key = "pb_k1_" + "e" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with _db_factory() as session:
-        user = User(
-            username="uisearchuser",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(APIKey(user_id=user.id, key_hash=key_hash, name="ui-search-test"))
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(_db_factory, "uisearchuser", seeded_user_password_hash)
 
 
 @pytest.fixture
 async def client(
     _db_factory: async_sessionmaker[AsyncSession],
-    _api_key_header: str,
+    session_headers: dict[str, str],
 ) -> AsyncGenerator[AsyncClient, None]:
-    """HTTP client authenticated via API key (bypasses CSRF)."""
+    """HTTP client with an authenticated browser session."""
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
     from pullbox.app import create_app
@@ -249,7 +237,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": _api_key_header},
+        headers=session_headers,
     ) as ac:
         yield ac
 

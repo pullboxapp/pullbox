@@ -18,6 +18,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from pullbox.core.api_keys import PUBLIC_SCOPES
 from pullbox.models.user import APIKey, User
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 from tests.sqlite_schema import create_test_schema
@@ -63,7 +64,20 @@ async def sec_api_key(
     sec_db: async_sessionmaker[AsyncSession],
     sec_user: User,
 ) -> str:
-    """Create a valid API key and return the raw key string."""
+    """Even a key with every supported permission is not a browser session."""
+    async with sec_db.begin() as session:
+        key, _ = await AuthService.generate_api_key(
+            session, sec_user.id, "test-key", scopes=list(PUBLIC_SCOPES)
+        )
+    return key
+
+
+@pytest.fixture
+async def retired_api_key(
+    sec_db: async_sessionmaker[AsyncSession],
+    sec_user: User,
+) -> str:
+    """A pre-upgrade record remains visible only for replacement and revocation."""
     raw_key = "pb_k1_" + "a" * 64
     key_hash = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
     async with sec_db() as session:

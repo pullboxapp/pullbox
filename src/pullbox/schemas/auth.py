@@ -2,12 +2,14 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from pullbox.core.api_keys import (
     MAX_API_KEY_NAME_LENGTH,
-    ApiScope,
+    PUBLIC_SCOPES,
+    PublicScope,
     api_key_expiration_is_before_today,
+    checked_grants,
     normalize_api_key_name,
 )
 
@@ -47,23 +49,13 @@ class KeySettings(BaseModel):
 
 
 class APIKeyCreate(KeySettings):
-    @model_validator(mode="before")
-    @classmethod
-    def reject_scoped_request(cls, data: object) -> object:
-        if isinstance(data, dict) and "scopes" in data:
-            raise ValueError("Use the v2 key registry to select permissions.")
-        return data
-
-
-class ScopedKeyCreate(KeySettings):
     model_config = ConfigDict(extra="forbid")
-    scopes: list[ApiScope] = Field(min_length=1, max_length=len(ApiScope))
+    scopes: list[PublicScope] = Field(min_length=1, max_length=len(PUBLIC_SCOPES))
 
     @field_validator("scopes")
     @classmethod
-    def distinct_permissions(cls, values: list[ApiScope]) -> list[ApiScope]:
-        if len(set(values)) != len(values):
-            raise ValueError("Choose each permission once.")
+    def distinct_permissions(cls, values: list[PublicScope]) -> list[PublicScope]:
+        checked_grants(values)
         return values
 
 
@@ -78,6 +70,7 @@ class APIKeyResponse(BaseModel):
     expires_at: datetime | None = None
     is_active: bool
     created_at: datetime
+    requires_replacement: bool
     scopes: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 

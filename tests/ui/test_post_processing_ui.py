@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import sys
 from datetime import UTC, datetime
@@ -16,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
 from pullbox.models.issue import Issue
 from pullbox.models.series import Series
-from pullbox.models.user import APIKey, User
+from pullbox.models.user import User
+from tests.fixtures.browser_session import browser_headers
 from tests.sqlite_schema import create_test_schema
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -46,28 +46,17 @@ async def _db_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None
 
 
 @pytest.fixture
-async def _api_key_header(
+async def session_headers(
     _db_factory: async_sessionmaker[AsyncSession],
     seeded_user_password_hash: str,
-) -> str:
-    raw_key = "pb_k1_" + "p" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with _db_factory() as session:
-        user = User(
-            username="ppuiuser",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(APIKey(user_id=user.id, key_hash=key_hash, name="pp-ui-test"))
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(_db_factory, "ppuiuser", seeded_user_password_hash)
 
 
 @pytest.fixture
 async def client(
     _db_factory: async_sessionmaker[AsyncSession],
-    _api_key_header: str,
+    session_headers: dict[str, str],
 ) -> AsyncGenerator[AsyncClient, None]:
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
@@ -93,7 +82,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": _api_key_header},
+        headers=session_headers,
     ) as ac:
         yield ac
 
@@ -555,7 +544,8 @@ class TestPostProcessingPage:
             assert f'data-testid="pp-history-recover-{other}"' not in response.text
         base = f"/api/v1/downloads/{download_id}"
         assert (await client.post(base + "/retry-processing")).status_code == 409
-        assert (await client.post(base + "/finish-recovery")).status_code == 401
+        denied = await client.post(base + "/finish-recovery", headers={"X-API-Key": "retired"})
+        assert denied.status_code == 401
         from sqlalchemy import select
 
         from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
@@ -566,7 +556,7 @@ class TestPostProcessingPage:
             token = AuthService.create_session_token(user.id, user.session_version)
         csrf = AuthService.get_csrf_token_from_session(token)
         assert csrf
-        client.headers.pop("X-Api-Key")
+        client.headers.pop("Cookie")
         client.cookies.set(SESSION_COOKIE_NAME, token)
         headers = {"X-CSRF-Token": csrf}
         response = await client.post(base + "/finish-recovery", headers=headers)

@@ -30,12 +30,18 @@ class APIKey(Base, IdentityMixin, TimestampMixin):
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     key_hash: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
-    # SQL NULL is reserved for v1. An empty or invalid grant never means full access.
+    # Old unscoped keys have SQL NULL. An empty or invalid grant never means full access.
     scopes: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     is_active: Mapped[bool] = mapped_column(default=True)
+
+    @property
+    def requires_replacement(self) -> bool:
+        from pullbox.core.api_keys import API_KEY_HASH_PREFIX
+
+        return not self.key_hash.startswith(API_KEY_HASH_PREFIX)
 
     # Relationships
     user: Mapped[User] = relationship(back_populates="api_keys")

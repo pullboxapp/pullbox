@@ -274,68 +274,19 @@ class TestGetCurrentUserSessionCookie:
 
 
 class TestGetCurrentUserAPIKey:
-    """Tests for API key authentication path."""
-
     @pytest.mark.asyncio
-    async def test_valid_api_key_authenticates(self) -> None:
-        """Valid API key should authenticate and set auth_method."""
-        from pullbox.models.user import User
-
-        user = MagicMock(spec=User)
-        user.id = 1
-        request = _make_request(headers={"x-api-key": "pb_k1_testkey"})
-
-        with (
-            patch(
-                "pullbox.api.deps.AuthService.validate_api_key",
-                new_callable=AsyncMock,
-                return_value=user,
-            ),
-            patch(
-                "pullbox.api.deps.load_system_config_values",
-                new_callable=AsyncMock,
-                return_value={
-                    "local_auth_bypass_addresses": "",
-                    "local_auth_bypass_enabled": "false",
-                    "session_lifetime_hours": "24",
-                },
-            ),
-            patch("pullbox.api.deps.get_settings") as mock_settings,
-        ):
-            mock_settings.return_value = MagicMock(local_addresses="", trusted_proxies="")
+    @pytest.mark.parametrize("prefix", ["pb_k1_", "pb_k2_", "pb_k3_", "invalid", ""])
+    async def test_key_header_cannot_authorize_browser_request(self, prefix: str) -> None:
+        request = _make_request(headers={"x-api-key": prefix})
+        with patch("pullbox.api.deps.load_system_config_values") as config:
             result = await get_current_user(
                 request=request,
                 session=_make_session(),
-                x_api_key="pb_k1_testkey",
-                pullbox_session=None,
+                x_api_key=prefix,
+                pullbox_session="session",
             )
-
-        assert result is user
-        assert request.state.auth_method == "api_key"
-        assert request.state.csrf_token is None
-
-    @pytest.mark.asyncio
-    async def test_invalid_api_key_returns_none(self) -> None:
-        """Invalid API key should fall through to None."""
-        request = _make_request(headers={"x-api-key": "pb_k1_bad"})
-
-        with (
-            patch(
-                "pullbox.api.deps.AuthService.validate_api_key",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch("pullbox.api.deps.get_settings") as mock_settings,
-        ):
-            mock_settings.return_value = MagicMock(local_addresses="", trusted_proxies="")
-            result = await get_current_user(
-                request=request,
-                session=_make_session(),
-                x_api_key="pb_k1_bad",
-                pullbox_session=None,
-            )
-
         assert result is None
+        config.assert_not_called()
 
 
 class TestGetCurrentUserLocalBypass:

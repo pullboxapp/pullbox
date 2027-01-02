@@ -23,7 +23,7 @@ os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-api-exposure")
 class TestApiExposureHardening:
     """Representative auth and exposure checks for the hardened API surface."""
 
-    async def test_api_key_still_works_for_automation_safe_route(
+    async def test_scoped_key_cannot_access_browser_routes(
         self,
         unauthenticated_client: AsyncClient,
         sec_api_key: str,
@@ -32,7 +32,7 @@ class TestApiExposureHardening:
             "/api/v1/series",
             headers={"X-Api-Key": sec_api_key},
         )
-        assert response.status_code == 200
+        assert response.status_code == 401
 
     async def test_api_key_rejected_for_operator_backup_route(
         self,

@@ -7,11 +7,11 @@ import pytest
 pytest_plugins = ["pytester"]
 
 _API_FIXTURES = (
-    ("test_import_api", "_db_factory", "_api_key_header", "importuser"),
-    ("test_issue_import_file", "_db_factory", "_api_key_header", "importfileuser"),
-    ("test_import_file_api", "_db_factory", "_api_key_header", "fileapiuser"),
-    ("test_clear_download_history", "db_factory", "api_key", "clearuser"),
-    ("test_blocklist_api", "_db_factory", "_api_key_header", "bluser"),
+    ("test_import_api", "_db_factory", "importuser"),
+    ("test_issue_import_file", "_db_factory", "importfileuser"),
+    ("test_import_file_api", "_db_factory", "fileapiuser"),
+    ("test_clear_download_history", "db_factory", "clearuser"),
+    ("test_blocklist_api", "_db_factory", "bluser"),
 )
 
 
@@ -48,38 +48,38 @@ def setup_counts():
         yield counts
 """
     )
-    for module, database, api_key, username in _API_FIXTURES:
+    for module, database, username in _API_FIXTURES:
         directory = pytester.path / module
         directory.mkdir()
         (directory / "conftest.py").write_text(
-            f"from tests.api.{module} import {database}, {api_key}\n"
+            f"from tests.api.{module} import {database}, session_headers\n"
         )
         (directory / f"test_{module}_isolation.py").write_text(
             f"""
 import pytest
 from sqlalchemy import select, text
 from pullbox.models.user import APIKey, User
-from pullbox.services.auth_service import AuthService, BCRYPT_ROUNDS
+from pullbox.services.auth_service import AuthService, BCRYPT_ROUNDS, SESSION_COOKIE_NAME
 
 @pytest.mark.parametrize("case", range(2))
-async def test_fresh_seed({database}, {api_key}, setup_counts, case):
+async def test_fresh_seed({database}, session_headers, setup_counts, case):
     assert setup_counts == {{"schema": 1, "hash": 1}}, (
         "API fixtures must reuse schema construction and seed hashing per worker",
         setup_counts,
     )
     async with {database}() as session:
         user = (await session.execute(select(User))).scalar_one()
-        key = (await session.execute(select(APIKey))).scalar_one()
-        assert user.id == key.id == 1
+        assert await session.scalar(select(APIKey.id)) is None
+        assert user.id == 1
         assert user.username == {username!r}
         assert user.session_version == 0
-        assert key.is_active
-        assert key.user_id == user.id
         assert int(user.password_hash.split("$")[2]) == BCRYPT_ROUNDS
         assert AuthService.verify_password("Test@1234", user.password_hash)
         assert not AuthService.verify_password("wrong-password", user.password_hash)
-        assert await AuthService.validate_api_key(session, {api_key}) is user
-        assert await AuthService.validate_api_key(session, "pb_k1_" + "f" * 64) is None
+        raw = session_headers["Cookie"].removeprefix(SESSION_COOKIE_NAME + "=")
+        data = AuthService.validate_session_token(raw)
+        assert data["user_id"] == user.id and data["sv"] == user.session_version
+        assert data["csrf"] == session_headers["X-CSRF-Token"]
         assert not (await session.execute(text(
             "SELECT name FROM sqlite_master WHERE name = 'previous_test_only'"
         ))).all()
@@ -87,10 +87,9 @@ async def test_fresh_seed({database}, {api_key}, setup_counts, case):
         user.username = "changed"
         user.password_hash = "changed"
         user.session_version = 99
-        key.is_active = False
         await session.execute(text("CREATE TABLE previous_test_only (value TEXT)"))
         await session.commit()
-        assert await AuthService.validate_api_key(session, {api_key}) is None
+        assert user.session_version != data["sv"]
 """
         )
     result = pytester.runpytest_subprocess("-q", "-n", str(workers), timeout=90)

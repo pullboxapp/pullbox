@@ -22,6 +22,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from pullbox.core.api_keys import ApiScope
 from pullbox.models import Base
 from pullbox.services.auth_service import SESSION_COOKIE_NAME, AuthService
 
@@ -85,7 +86,7 @@ async def _api_key(
         await session.commit()
         await session.refresh(user)
         raw_key, _api_key_obj = await AuthService.generate_api_key(
-            session, user_id=user.id, name="test-key"
+            session, user_id=user.id, name="test-key", scopes=[ApiScope.HEALTH]
         )
     return raw_key
 

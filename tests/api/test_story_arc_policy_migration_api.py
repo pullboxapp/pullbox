@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -21,7 +20,7 @@ from pullbox.models.story_arc import (
     StoryArcResolutionState,
     StoryArcSourceKind,
 )
-from pullbox.models.user import APIKey, User
+from pullbox.models.user import APIKey
 from pullbox.services.story_arc_placement_integration import (
     StoryArcPlacementPolicyInput,
     StoryArcPlacementPolicyMode,
@@ -30,6 +29,7 @@ from pullbox.services.story_arc_placement_integration import (
 from pullbox.services.story_arc_policy_migration import (
     STORY_ARC_POLICY_MIGRATION_CONFIRMATION,
 )
+from tests.fixtures.browser_session import browser_headers
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -49,33 +49,19 @@ async def migration_api_db(
 
 
 @pytest.fixture
-async def migration_api_key(
+async def session_headers(
     migration_api_db: async_sessionmaker[AsyncSession],
     seeded_user_password_hash: str,
-) -> str:
-    raw_key = "pb_k1_" + "6" * 64
-    async with migration_api_db() as session:
-        user = User(
-            username="storyarcpolicymigration",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(
-            APIKey(
-                user_id=user.id,
-                key_hash=hashlib.sha256(raw_key.encode()).hexdigest(),
-                name="policy-migration-api-test",
-            )
-        )
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(
+        migration_api_db, "storyarcpolicymigration", seeded_user_password_hash
+    )
 
 
 @pytest.fixture
 async def migration_client(
     migration_api_db: async_sessionmaker[AsyncSession],
-    migration_api_key: str,
+    session_headers: dict[str, str],
 ) -> AsyncGenerator[AsyncClient, None]:
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
@@ -98,7 +84,7 @@ async def migration_client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": migration_api_key},
+        headers=session_headers,
     ) as client:
         yield client
     app.dependency_overrides.clear()
@@ -197,8 +183,7 @@ async def test_authenticated_preview_and_confirmation_prepare_are_read_only(
     assert body["items"][0]["old_path"].startswith(str(old_root))
     assert body["items"][0]["new_path"].startswith(str(new_root))
     async with migration_api_db() as session:
-        last_used_at = await session.scalar(select(APIKey.last_used_at))
-    assert last_used_at is not None
+        assert await session.scalar(select(APIKey.id)) is None
 
     wrong = await migration_client.post(
         f"/api/v1/story-arcs/{arc_id}/placement-policy/migration-confirmation",

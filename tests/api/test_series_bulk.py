@@ -14,7 +14,6 @@ Run:
 
 from __future__ import annotations
 
-import hashlib
 import os
 import sys
 from datetime import UTC, datetime
@@ -22,7 +21,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import ANY, patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -30,8 +29,8 @@ from pullbox.api.v1.series import bulk_update_series
 from pullbox.models.issue import Issue, IssueStatus
 from pullbox.models.library import FileFormat, LibraryFile, LibraryRoot, MatchConfidence
 from pullbox.models.series import Series, SeriesStatus, SeriesType
-from pullbox.models.user import APIKey, User
 from pullbox.schemas.series import SeriesBulkUpdate
+from tests.fixtures.browser_session import browser_headers
 from tests.sqlite_schema import create_test_schema
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -89,31 +88,19 @@ async def _db_factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None
 
 
 @pytest.fixture
-async def _api_key_header(
+async def session_headers(
     _db_factory: async_sessionmaker[AsyncSession],
     seeded_user_password_hash: str,
-) -> str:
-    """Create a test user + API key, return the raw key string."""
-    raw_key = "pb_k1_" + "b" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with _db_factory() as session:
-        user = User(
-            username="bulkuser",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(APIKey(user_id=user.id, key_hash=key_hash, name="bulk-test"))
-        await session.commit()
-    return raw_key
+) -> dict[str, str]:
+    return await browser_headers(_db_factory, "bulkuser", seeded_user_password_hash)
 
 
 @pytest.fixture
 async def client(
     _db_factory: async_sessionmaker[AsyncSession],
-    _api_key_header: str,
+    session_headers: dict[str, str],
 ) -> AsyncGenerator[AsyncClient, None]:
-    """HTTP client authenticated via API key (bypasses CSRF)."""
+    """HTTP client with an authenticated browser session."""
     from pullbox.api.deps import get_db_dep
     from pullbox.api.middleware import reset_setup_cache
     from pullbox.app import create_app
@@ -136,7 +123,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": _api_key_header},
+        headers=session_headers,
     ) as ac:
         yield ac
 
@@ -302,6 +289,15 @@ class TestMonitoringPreview:
         assert response.status_code == 409
 
 
+async def _reviewed_update(client: AsyncClient, ids: list[int], monitored: bool) -> Response:
+    body = {"series_ids": ids, "monitored": monitored}
+    review = await client.post("/api/v1/series/monitor-preview", json=body)
+    assert review.status_code == 200, review.text
+    return await client.patch(
+        "/api/v1/series/bulk", json={**body, "preview_token": review.json()["token"]}
+    )
+
+
 class TestBulkMonitorUpdate:
     """PATCH /api/v1/series/bulk — update monitored status."""
 
@@ -361,10 +357,7 @@ class TestBulkMonitorUpdate:
     ) -> None:
         """Set monitored=True for multiple unmonitored series."""
         ids = await _seed_series(_db_factory, count=3, monitored=False)
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": ids, "monitored": True},
-        )
+        resp = await _reviewed_update(client, ids, True)
         assert resp.status_code == 200
         data = resp.json()
         assert data["updated"] == 3
@@ -397,10 +390,7 @@ class TestBulkMonitorUpdate:
     ) -> None:
         """Set monitored=False for multiple monitored series."""
         ids = await _seed_series(_db_factory, count=2, monitored=True)
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": ids, "monitored": False},
-        )
+        resp = await _reviewed_update(client, ids, False)
         assert resp.status_code == 200
         data = resp.json()
         assert data["updated"] == 2
@@ -440,10 +430,7 @@ class TestBulkMonitorUpdate:
             issue.manual_skip = True
             await session.commit()
 
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": ids, "monitored": True},
-        )
+        resp = await _reviewed_update(client, ids, True)
 
         assert resp.status_code == 200
         async with _db_factory() as session:
@@ -471,10 +458,7 @@ class TestBulkMonitorUpdate:
             issue.status = IssueStatus.SKIPPED
             await session.commit()
 
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": ids, "monitored": True},
-        )
+        resp = await _reviewed_update(client, ids, True)
 
         assert resp.status_code == 200
         async with _db_factory() as session:
@@ -501,10 +485,7 @@ class TestBulkMonitorUpdate:
             issue.status = IssueStatus.WANTED
             await session.commit()
 
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": ids, "monitored": False},
-        )
+        resp = await _reviewed_update(client, ids, False)
 
         assert resp.status_code == 200
         async with _db_factory() as session:
@@ -531,10 +512,7 @@ class TestBulkMonitorUpdate:
             issue.status = IssueStatus.DOWNLOADING
             await session.commit()
 
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": ids, "monitored": False},
-        )
+        resp = await _reviewed_update(client, ids, False)
 
         assert resp.status_code == 200
         async with _db_factory() as session:
@@ -546,21 +524,19 @@ class TestBulkMonitorUpdate:
             assert issue.status == IssueStatus.DOWNLOADING
 
     @pytest.mark.asyncio
-    async def test_nonexistent_series_skipped(
+    async def test_nonexistent_series_blocks_review(
         self,
         client: AsyncClient,
         _db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
-        """Non-existent IDs are skipped; valid ones still updated."""
         ids = await _seed_series(_db_factory, count=1, monitored=False)
-        resp = await client.patch(
-            "/api/v1/series/bulk",
+        resp = await client.post(
+            "/api/v1/series/monitor-preview",
             json={"series_ids": [*ids, 99999], "monitored": True},
         )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["updated"] == 1
-        assert data["skipped"] == 1
+        assert resp.status_code == 409
+        async with _db_factory() as db:
+            assert not await db.scalar(select(Series.monitored).where(Series.id == ids[0]))
 
     @pytest.mark.asyncio
     async def test_empty_ids_returns_422(self, client: AsyncClient) -> None:
@@ -575,15 +551,13 @@ class TestBulkMonitorUpdate:
     async def test_all_results_sized_update_is_accepted(
         self,
         client: AsyncClient,
+        _db_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         """Selecting more than one page of series remains a valid bulk update."""
-        resp = await client.patch(
-            "/api/v1/series/bulk",
-            json={"series_ids": list(range(1, 102)), "monitored": True},
-        )
-
+        ids = await _seed_series(_db_factory, count=101, monitored=False)
+        resp = await _reviewed_update(client, ids, True)
         assert resp.status_code == 200
-        assert resp.json() == {"updated": 0, "skipped": 101}
+        assert resp.json() == {"updated": 101, "skipped": 0}
 
     @pytest.mark.asyncio
     async def test_over_safety_max_returns_422(

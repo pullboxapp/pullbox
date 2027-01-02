@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,8 +11,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from pullbox.models import Base
-from pullbox.models.user import APIKey, User
 from pullbox.providers.base import ProviderRegistry, ReleaseResult
+from tests.fixtures.browser_session import browser_headers
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -54,17 +53,9 @@ async def client(
     from pullbox.api.middleware import reset_setup_cache
     from pullbox.app import create_app
 
-    raw_key = "pb_k1_" + "r" * 64
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
-    async with _db_factory() as session:
-        user = User(
-            username="releasesearchuser",
-            password_hash=seeded_user_password_hash,
-        )
-        session.add(user)
-        await session.flush()
-        session.add(APIKey(user_id=user.id, key_hash=key_hash, name="release-search-test"))
-        await session.commit()
+    session_headers = await browser_headers(
+        _db_factory, "releasesearchuser", seeded_user_password_hash
+    )
 
     app = create_app()
 
@@ -84,7 +75,7 @@ async def client(
     async with AsyncClient(
         transport=transport,
         base_url="http://testserver",
-        headers={"X-Api-Key": raw_key},
+        headers=session_headers,
     ) as ac:
         yield ac
 

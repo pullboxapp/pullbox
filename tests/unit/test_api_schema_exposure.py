@@ -1,61 +1,75 @@
-"""Tests for OpenAPI exposure — operator routes stay hidden from public docs."""
+"""The public contract is an exact allowlist, independent of browser URLs."""
 
-from __future__ import annotations
+import json
 
-import os
+import pytest
+from fastapi.routing import iter_route_contexts
 
-from pullbox.api.v1.audit import router as audit_router
-from pullbox.api.v1.auth import router as auth_router
-from pullbox.api.v1.clients import router as clients_router
-from pullbox.api.v1.config import router as config_router
-from pullbox.api.v1.covers import router as covers_router
-from pullbox.api.v1.filesystem import router as filesystem_router
-from pullbox.api.v1.health import router as health_router
-from pullbox.api.v1.indexers import router as indexers_router
-from pullbox.api.v1.library import router as library_router
-from pullbox.api.v1.series import router as series_router
-from pullbox.api.v1.system import router as system_router
 from pullbox.app import create_app
-from pullbox.utilities.router import router as utilities_router
+from pullbox.config import get_settings
 
-os.environ.setdefault("PULLBOX_SECRET_KEY", "test-secret-key-for-schema-exposure")
+LIBRARY = {
+    "library/stats",
+    "series",
+    "series/{series_id}",
+    "issues",
+    "issues/{issue_id}",
+    "story-arcs",
+    "story-arcs/{arc_id}",
+    "story-arcs/{arc_id}/memberships",
+    "pull-list",
+    "whats-new",
+}
 
 
-class TestSchemaExposure:
-    """Operator-only endpoints should be absent from the public schema."""
-
-    def test_operator_routers_hidden(self) -> None:
-        assert audit_router.include_in_schema is False
-        assert clients_router.include_in_schema is False
-        assert config_router.include_in_schema is False
-        assert covers_router.include_in_schema is False
-        assert filesystem_router.include_in_schema is False
-        assert health_router.include_in_schema is False
-        assert indexers_router.include_in_schema is False
-        assert library_router.include_in_schema is False
-        assert system_router.include_in_schema is False
-        assert utilities_router.include_in_schema is False
-
-    def test_public_and_automation_routers_remain_visible(self) -> None:
-        assert auth_router.include_in_schema is True
-        assert series_router.include_in_schema is True
-
-    def test_openapi_excludes_operator_routes(self) -> None:
-        schema = create_app().openapi()
-        paths = schema["paths"]
-
-        assert "/api/v1/auth/login" in paths
-        assert "/api/v1/system/setup" in paths
-        assert "/api/v1/series" in paths
-
-        assert "/api/v1/auth/apikeys" not in paths
-        assert "/api/v1/audit/events" not in paths
-        assert "/api/v1/config" not in paths
-        assert "/api/v1/filesystem/browse" not in paths
-        assert "/api/v1/health" not in paths
-        assert "/api/v1/indexers" not in paths
-        assert "/api/v1/library/unmatched" not in paths
-        assert "/api/v1/library/browser/entry" not in paths
-        assert "/api/v1/system/about" not in paths
-        assert "/api/v1/utilities/jobs" not in paths
-        assert "/api/v1/series/{series_id}/cover" not in paths
+@pytest.mark.parametrize("reader_enabled", [True, False])
+def test_only_public_operations_are_registered_and_documented(monkeypatch, reader_enabled):
+    settings = get_settings().model_copy(update={"reader_enabled": reader_enabled})
+    monkeypatch.setattr("pullbox.app.get_runtime_settings", lambda: settings)
+    app = create_app()
+    expected = {
+        **{("get", path): ["library:read"] for path in LIBRARY},
+        ("get", "capabilities"): [],
+        ("get", "health"): ["health:read"],
+    }
+    if reader_enabled:
+        expected.update(
+            {
+                ("get", "reading"): ["reading:read"],
+                ("get", "reader/issues/{issue_id}/state"): ["reading:read"],
+                ("put", "reader/issues/{issue_id}/completion"): ["reading:read", "reading:write"],
+                ("put", "reader/issues/{issue_id}/want-to-read"): ["reading:read", "reading:write"],
+            }
+        )
+    expected = {(verb, "/api/v2/" + path): scopes for (verb, path), scopes in expected.items()}
+    schema = app.openapi()
+    actual = {
+        (method, path): op for path, item in schema["paths"].items() for method, op in item.items()
+    }
+    assert actual.keys() == expected.keys()
+    for name, op in actual.items():
+        assert op["security"]
+        assert op["x-required-scopes"] == expected[name]
+        for grant in expected[name]:
+            assert grant in op["description"]
+    registered = {
+        (method.lower(), route.path)
+        for route in iter_route_contexts(app.routes)
+        if route.path.startswith("/api/v2/")
+        for method in route.methods
+    }
+    assert registered == expected.keys()
+    encoded = json.dumps(schema)
+    for stale in (
+        "/api/v1/",
+        "/auth/apikeys",
+        "metadata:write",
+        "acquisition:write",
+        "library:write",
+        '"admin"',
+        "ImportJob",
+        "TransferApproval",
+    ):
+        assert stale not in encoded
+    assert "/ping" not in schema["paths"]
+    assert any(route.path == "/api/v1/series" for route in iter_route_contexts(app.routes))

@@ -16,10 +16,10 @@ from pullbox.config import get_settings
 from pullbox.models.issue import Issue
 from pullbox.models.library import LibraryFile, LibraryFileStorageMode
 from tests.api.test_import_api import (  # noqa: F401
-    _api_key_header,
     _db_factory,
     client,
     configured_managed_root,
+    session_headers,
 )
 from tests.catalog_fixtures import build_snapshot
 

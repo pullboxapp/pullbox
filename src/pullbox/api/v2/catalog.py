@@ -150,7 +150,6 @@ async def list_issues(
     return await _issues(session, page, page.series_id)
 
 
-@router.get("/series/{series_id}/issues", openapi_extra=read.schema)
 async def series_issues(
     session: DbSession, series_id: RecordId, page: Annotated[IssuePage, Query()]
 ) -> PaginatedResponse[IssueSummary]:

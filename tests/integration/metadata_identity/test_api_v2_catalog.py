@@ -148,9 +148,9 @@ async def test_series_and_issue_contract(catalog):
     assert first["catalog_state"] == "partial" and first["provider_ids"] == {"gcd": "321"}
     assert first["metadata"]["language"] == "en"
     assert (await get(catalog, "/series?monitored=true"))["items"] == page["items"]
-    issues = await get(catalog, "/series/1/issues")
+    issues = await get(catalog, "/issues?series_id=1")
     assert [item["number"] for item in issues["items"]] == ["-1", "1A"]
-    assert (await get(catalog, "/issues?series_id=1")) == issues
+    assert (await catalog.get(API + "/series/1/issues")).status_code == 404
     issue = await get(catalog, "/issues/10")
     assert issue["provider_ids"] == {"gcd": "654"}
     assert issue["number"] == "1A" and issue["store_date"] == "2026-04-01"
@@ -209,141 +209,7 @@ async def test_paging_permissions_and_parent_checks(catalog, sec_user, sec_db, i
         event.remove(engine, "before_cursor_execute", track)
     async with sec_db.begin() as db:
         other, _ = await AuthService.generate_api_key(
-            db, sec_user.id, "other", scopes=[ApiScope.ADMIN]
+            db, sec_user.id, "other", scopes=[ApiScope.HEALTH]
         )
     for path in ("/series", "/issues/10", "/story-arcs/3/memberships"):
         assert (await catalog.get(API + path, headers={"X-API-Key": other})).status_code == 403
-
-
-@pytest.fixture
-async def writer(catalog, sec_db, sec_user):
-    async with sec_db.begin() as db:
-        token, _ = await AuthService.generate_api_key(
-            db, sec_user.id, "editor", scopes=[ApiScope.READ, ApiScope.METADATA]
-        )
-    catalog.headers["X-API-Key"] = token
-    return catalog
-
-
-def change(value):
-    return {"action": "set", "value": value}
-
-
-async def patch(client, path, revision, edits, status=200, **extra):
-    body = {"expected_revision": revision, "edits": edits, **extra}
-    result = await client.patch(API + path, json=body)
-    assert result.status_code == status, result.text[:250]
-    return result.json()
-
-
-async def test_write_grants_are_independent(catalog, sec_db, sec_user, sec_app):
-    paths = sec_app.openapi()["paths"]
-    for name in ("series/{series_id}", "issues/{issue_id}", "story-arcs/{arc_id}"):
-        assert paths[f"{API}/{name}"]["patch"]["x-required-scopes"] == ["read", "metadata:write"]
-    for grants in ([ApiScope.READ], [ApiScope.METADATA], [ApiScope.ADMIN]):
-        async with sec_db.begin() as db:
-            token, _ = await AuthService.generate_api_key(db, sec_user.id, "limited", scopes=grants)
-        catalog.headers["X-API-Key"] = token
-        await patch(catalog, "/issues/10", "1" * 64, {"title": change("denied")}, 403)
-        assert not any(
-            op.startswith("PATCH") for op in (await get(catalog, "/capabilities"))["operations"]
-        )
-
-
-async def test_read_edit_reopen_and_stale_replay(writer, sec_db):
-    for path, title in (
-        ("/series/1", "New series"),
-        ("/issues/10", "New issue"),
-        ("/story-arcs/3", "New arc"),
-    ):
-        before = await get(writer, path)
-        edits = {"title": change(title)}
-        updated = await patch(writer, path, before["revision"], edits)
-        assert updated["title"] == title and "title" in updated["protected_fields"]
-        assert updated["revision"] != before["revision"]
-        assert updated == await get(writer, path)
-        stale = await patch(writer, path, before["revision"], {"title": change("wrong")}, 409)
-        assert stale["error"]["code"] == "STALE_REVISION"
-        assert updated == await get(writer, path)
-    async with sec_db() as db:
-        assert (await db.get(Series, 1)).title == "New series"
-        assert (await db.get(Issue, 10)).title == "New issue"
-        assert (await db.get(StoryArc, 3)).name == "New arc"
-
-
-async def test_library_only_edits_and_protected_blanks(writer, sec_db):
-    series = await get(writer, "/series/1")
-    updated = await patch(
-        writer,
-        "/series/1",
-        series["revision"],
-        {"language": change("fr"), "keywords": change(["Time, again", "Fantasy"])},
-    )
-    assert updated["metadata"]["language"] == "fr"
-    path = "/issues/10"
-    issue = await get(writer, path)
-    assert issue["metadata"]["keywords"] == ["Time, again", "Fantasy"]
-    assert issue["inherited_fields"]["keywords"] == "series"
-    updated = await patch(
-        writer,
-        path,
-        issue["revision"],
-        {
-            "keywords": {"action": "clear"},
-            "catalog_page_count": change(49),
-            "story_arcs": change([{"name": "Other", "position": 1}]),
-        },
-    )
-    assert not updated["metadata"]["keywords"] and "keywords" in updated["protected_fields"]
-    assert "keywords" not in updated["inherited_fields"]
-    assert updated["catalog_page_count"] == 49 and updated["files"][0]["page_count"] == 37
-    assert "catalog_page_count" in updated["protected_fields"]
-    assert "catalog_page_count" in updated["source_labels"]
-    assert "page_count" not in updated["source_labels"]
-    assert updated["metadata"]["story_arcs"] == [{"name": "Other", "position": 1}]
-    assert updated["memberships"] == issue["memberships"]
-    assert updated["provider_ids"] == issue["provider_ids"]
-    assert updated == await get(writer, path)
-    unlocked = await patch(writer, path, updated["revision"], {"keywords": {"action": "reset"}})
-    assert unlocked["metadata"]["keywords"] == ["Time, again", "Fantasy"]
-    assert "keywords" not in unlocked["protected_fields"]
-    async with sec_db() as db:
-        file = await db.get(LibraryFile, 1)
-        assert (file.page_count, file.file_hash, file.file_path) == (
-            37,
-            "private-digest",
-            "/not-for-api/example.cbz",
-        )
-
-
-async def test_rejects_file_identity_unknown_and_invalid_edits_atomically(writer):
-    for path, invalid in (
-        ("/issues/10", "issue_number"),
-        ("/series/1", "provider_ids"),
-        ("/story-arcs/3", "memberships"),
-    ):
-        before = await get(writer, path)
-        revision = before["revision"]
-        await patch(
-            writer,
-            path,
-            revision,
-            {"title": change("not saved"), invalid: change("not saved")},
-            422,
-        )
-        await patch(
-            writer, path, revision, {"title": change("not saved")}, 422, mode="library_and_sidecars"
-        )
-        await patch(writer, path, revision, {}, 422)
-        assert (await get(writer, path)) == before
-    before = await get(writer, "/issues/10")
-    await patch(
-        writer,
-        "/issues/10",
-        before["revision"],
-        {"title": change("not saved"), "store_date": change("2026-02-30")},
-        422,
-    )
-    assert before == await get(writer, "/issues/10")
-    arc = await get(writer, "/story-arcs/4")
-    await patch(writer, "/story-arcs/4", arc["revision"], {"title": change("archived")}, 409)

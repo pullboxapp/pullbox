@@ -169,11 +169,12 @@ that lock down important behavior.
 
 **Current Pullbox implementation**
 
-- Existing `pb_k1_` keys remain v1 only. [API v2](API_V2.md) credentials
-  use `pb_k2_` and require explicit grants. Never treat missing grants as full access.
+- [Public API](API_V2.md) keys use `pb_k3_` and require explicit permissions.
+  All previous credentials, including previously scoped ones, require replacement.
+  Preserve old records for revocation; never infer grants or upgrade keys on use.
 - Raw key material is generated with `secrets.token_hex(32)` and then prefixed.
-- New credentials use HMAC-SHA-256. Older v1 SHA-256 hashes upgrade after
-  successful authentication without changing the raw credential.
+- New credentials use HMAC-SHA-256 with the `pb_kh3_` storage marker.
+  Only the public API accepts keys. Browser routes require interactive access.
 - `expires_at`, `is_active`, and `last_used_at` are enforced or updated during
   authentication.
 - API key auth skips CSRF because it is header-based bearer-style auth.

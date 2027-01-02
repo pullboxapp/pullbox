@@ -28,7 +28,6 @@ def _no_store(response: Response) -> None:
 router = APIRouter(dependencies=[Depends(read), Depends(_no_store)])
 
 
-@router.get("/dashboard", openapi_extra=read.schema)
 async def dashboard(session: DbSession, query: Annotated[Input, Query()]) -> DashboardOverview:
     """Return dashboard counts and signals without recording rollups or personal activity."""
     view = await DashboardIntelligenceService(session).build_dashboard(allow_rollup_refresh=False)
