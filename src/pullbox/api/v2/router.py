@@ -31,6 +31,7 @@ from pullbox.api.v2.provider_links import router as links_router
 from pullbox.api.v2.reading import router as reading_router
 from pullbox.api.v2.relationships import router as relationships_router
 from pullbox.api.v2.system import router as system_router
+from pullbox.api.v2.transfers import router as transfers_router
 from pullbox.core.api_keys import ApiScope
 from pullbox.schemas.auth import APIKeyCreatedResponse, ScopedKeyCreate
 from pullbox.schemas.library import LibraryStats
@@ -108,6 +109,7 @@ v2_router.include_router(links_router)
 v2_router.include_router(additions_router)
 v2_router.include_router(acquisition_reads_router)
 v2_router.include_router(acquisition_router)
+v2_router.include_router(transfers_router)
 v2_router.include_router(blocklist_router)
 v2_router.include_router(processing_reads_router)
 v2_router.include_router(processing_router)

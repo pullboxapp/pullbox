@@ -147,6 +147,7 @@ class DownloadService:
         *,
         review: PendingMatch | None = None,
         retry: bool = False,
+        claim_retry: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Only explicit refusal or failure before the add may permit another source."""
         log = logger.bind(
@@ -157,7 +158,7 @@ class DownloadService:
         )
         hashes: set[str] = set()
         reference = uuid4().hex
-        retry_limit = download.max_retries
+        retry_limit = 0 if claim_retry else download.max_retries
         evidence: dict[str, object] = {
             "download_id": download.id,
             "client_id": download.download_client_config_id,
@@ -168,6 +169,10 @@ class DownloadService:
 
         async def reserve() -> None:
             nonlocal reserved
+            if claim_retry:
+                # Recheck the exact review after any descriptor lookup, before the durable hold.
+                await claim_retry()
+                self._prepare_retry(download, automatic=False)
             evidence["hashes"] = sorted(hashes)
             if review is not None:
                 evidence["review_id"] = review.id
@@ -209,6 +214,8 @@ class DownloadService:
             ):
                 raise DownloadClientError("Client did not return a transfer ID")
         except Exception as exc:
+            if claim_retry and not reserved:
+                raise
             submission = exc.submission if isinstance(exc, DownloadClientError) else "unknown"
             if submission == "source":
                 failure = ReviewSubmissionFailure.SOURCE
@@ -453,6 +460,33 @@ class DownloadService:
         """User-triggered retry that resets retry_count to 0."""
         return await self._retry(session, download_id, automatic=False)
 
+    @staticmethod
+    def _prepare_retry(download: DownloadHistory, *, automatic: bool) -> None:
+        if not automatic:
+            download.retry_count = 0
+        download.state = DownloadState.QUEUED
+        download.error_message = None
+        download.external_id = None
+        download.sent_at = None
+        download.next_retry_at = None
+        download.downloaded_path = None
+        download.completed_at = None
+
+    async def retry_once(
+        self,
+        session: AsyncSession,
+        download: DownloadHistory,
+        config: DownloadClientConfig,
+        claim: Callable[[], Awaitable[None]],
+    ) -> None:
+        """Retry on the reviewed destination once, without scheduling any further attempts."""
+        client = self.get_client_for_config(config.id, download.download_client)
+        if client is None or config.id != download.download_client_config_id:
+            raise ProviderError("download", "The reviewed client is unavailable.")
+        await self._handoff(session, download, client, config, retry=True, claim_retry=claim)
+        download.updated_at = datetime.now(UTC)
+        await project_download_operation_progress(session, download)
+
     async def _retry(
         self,
         session: AsyncSession,
@@ -485,15 +519,7 @@ class DownloadService:
             config = await self._persisted_config_for_client(session, client)
             if config is not None:
                 download.download_client_config_id = config.id
-            if not automatic:
-                download.retry_count = 0
-            download.state = DownloadState.QUEUED
-            download.error_message = None
-            download.external_id = None
-            download.sent_at = None
-            download.next_retry_at = None
-            download.downloaded_path = None
-            download.completed_at = None
+            self._prepare_retry(download, automatic=automatic)
             await self._handoff(session, download, client, config, retry=True)
         await project_download_operation_progress(session, download)
         return download

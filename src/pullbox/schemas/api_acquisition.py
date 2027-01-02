@@ -97,6 +97,7 @@ class DownloadRecord(AcquisitionIssue):
     id: int
     title: str
     state: str
+    cancelled: bool = False
     client: str
     protocol: str
     size_bytes: int | None

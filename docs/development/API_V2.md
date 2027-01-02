@@ -547,7 +547,7 @@ not included.
 ## Search, downloads and Intervention
 
 Use `read` for the local snapshots below. They never contact a source or
-poll a download client. All four POST operations require **both** `read`
+poll a download client. The POST operations require **both** `read`
 and `acquisition:write`.
 
 | GET | Result |
@@ -592,8 +592,52 @@ valid for at most ten minutes. They live in a bounded process-local store.
 Use the same worker for confirmation. A restart, eviction or changed target
 requires a new search or preview. On a conflict, check current state first.
 **Do not resubmit** after a timeout or HTTP 202 (`unconfirmed`). Check the
-queue, recovery status and history. Replacement, transfer retries, cancellations and
-clearing holds are not API v2 operations.
+queue, recovery status and history. Replacement and clearing holds are not
+API v2 operations.
+
+## Reviewed transfer actions
+
+Use the Pullbox download ID, not a remote transfer ID. Both steps require
+`read` and `acquisition:write`. These actions do not replace an owned comic,
+clear a hold, delete a file or remove a history entry.
+
+1. POST `{"action":"retry"}` or `{"action":"cancel"}` to
+   `/downloads/{download_id}/preview`. This is a local check. Inspect the
+   returned `download`, `action` and `effect` before approving.
+2. POST the returned `confirmation` and exactly one matching true flag
+   to `/downloads/{download_id}/confirm`. For example:
+
+```json
+{"confirmation":"<single-use token>","confirm_retry":true}
+```
+
+| Effect | Flag | What happens |
+| --- | --- | --- |
+| `retry_once` | `confirm_retry` | Retry one failed transfer on the original configured client, with no automatic resubmission. |
+| `cancel_transfer` | `confirm_cancel` | Check the exact active queue item and request its removal without deleting data. |
+| `stop_scheduled_retry` | `confirm_cancel` | Stop the pending retry locally without contacting the client. |
+
+Retries and scheduled stops support SABnzbd, NZBGet, qBittorrent,
+Transmission and Deluge. Active cancellation excludes NZBGet because
+file preservation cannot be guaranteed. Direct and AirDC++ transfers,
+unverified destinations, unconfirmed submissions, replacements and
+post-processing recoveries are not eligible. A retry also respects
+ownership, manual skips, competing downloads, rejections and blocks.
+
+Approvals are valid once for the same key, worker, action and reviewed
+transfer for at most ten minutes. A restart, eviction or changed transfer
+requires a new review. The response includes `download_id`, `action` and
+`state` (`sent`, `cancelled` or `unconfirmed`). Cancellation preserves
+Pullbox history as `state: failed` with `cancelled: true`. A downloading
+issue returns to Wanted unless manually skipped. Normal future searches
+remain separate from this action.
+
+On HTTP 202, the client handoff is unconfirmed. **Do not resubmit**.
+Check the existing download and its recovery status. On 409 recheck the
+record before previewing again. On 502, 503 or a timeout, check the
+original client and Downloads first. A missing cancellation acknowledgement
+does not mark the transfer cancelled; automatic retries are disabled once
+the remote cancellation is attempted.
 
 ## Blocklist
 

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from pullbox.models.download import DownloadHistory, DownloadState
 from pullbox.models.issue import Issue, IssueStatus
+from pullbox.tasks.download_monitor_read import ACTIVE_DOWNLOAD_STATES
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,8 @@ async def apply_monitor_updates(
 
     for update in updates:
         dl = await session.get(DownloadHistory, update["id"])
-        if not dl:
+        # The client poll was detached; a reviewed cancellation can finish before it returns.
+        if not dl or dl.state not in ACTIVE_DOWNLOAD_STATES:
             continue
 
         if "external_id" in update and not dl.external_id:

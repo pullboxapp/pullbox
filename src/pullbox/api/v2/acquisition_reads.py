@@ -74,7 +74,7 @@ async def search_history(
     )
 
 
-async def _records(session: DbSession, rows: list[DownloadHistory]) -> list[DownloadRecord]:
+async def download_records(session: DbSession, rows: list[DownloadHistory]) -> list[DownloadRecord]:
     publications = await download_publications(session, rows)
     return [
         DownloadRecord(
@@ -85,6 +85,7 @@ async def _records(session: DbSession, rows: list[DownloadHistory]) -> list[Down
             publication=publications.get(row.issue_id),
             title=row.title,
             state=row.state,
+            cancelled=row.cancelled,
             client=row.download_client,
             protocol=row.protocol,
             size_bytes=row.file_size,
@@ -105,7 +106,7 @@ async def download_queue(
         DownloadHistory.created_at.desc(), DownloadHistory.id.desc()
     )
     rows, total = await select_page(session, query, page)
-    return page.result(await _records(session, rows), total)
+    return page.result(await download_records(session, rows), total)
 
 
 @router.get("/downloads/history", openapi_extra=read.schema)
@@ -116,7 +117,7 @@ async def download_history(
         DownloadHistory.updated_at.desc(), DownloadHistory.id.desc()
     )
     rows, total = await select_page(session, query, page)
-    return page.result(await _records(session, rows), total)
+    return page.result(await download_records(session, rows), total)
 
 
 @router.get("/downloads/direct/{attempt_id}", openapi_extra=read.schema)
@@ -132,7 +133,7 @@ async def download(session: DbSession, download_id: RecordId) -> DownloadRecord:
     row = await session.scalar(_downloads.where(DownloadHistory.id == download_id))
     if not row:
         raise NotFoundError("Download", download_id)
-    return (await _records(session, [row]))[0]
+    return (await download_records(session, [row]))[0]
 
 
 def match_record(row: PendingMatch, publication: PublicationRead | None) -> MatchRecord:

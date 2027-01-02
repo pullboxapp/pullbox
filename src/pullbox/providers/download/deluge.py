@@ -411,10 +411,13 @@ class DelugeClient:
         log.info("deluge_remove_download")
 
         try:
-            await self._rpc(
+            removed = await self._rpc(
                 "core.remove_torrent",
                 [external_id, delete_files],
             )
+            if removed is not True:
+                log.warning("deluge_remove_unconfirmed")
+                return False
             log.info("deluge_torrent_removed")
             return True
         except DelugeError:

@@ -174,6 +174,10 @@ class DownloadHistory(Base, IdentityMixin, TimestampMixin):
     indexer: Mapped[IndexerConfig | None] = relationship()
     download_client_config: Mapped[DownloadClientConfig | None] = relationship()
 
+    @property
+    def cancelled(self) -> bool:
+        return self.state == DownloadState.FAILED and self.error_message == "Cancelled by user"
+
     @validates("download_client")
     def _derive_protocol_from_client_type(
         self,

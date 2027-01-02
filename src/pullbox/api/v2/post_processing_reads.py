@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from pullbox.api.deps import DbSession
-from pullbox.api.v2.acquisition_reads import _records
+from pullbox.api.v2.acquisition_reads import download_records
 from pullbox.api.v2.catalog import RecordId, read
 from pullbox.core.exceptions import NotFoundError
 from pullbox.models.download import DownloadClientType, DownloadHistory, DownloadState
@@ -212,7 +212,7 @@ async def snapshots(
         .all()
     )
     downloads = [row[0] for row in rows]
-    records = await _records(session, downloads)
+    records = await download_records(session, downloads)
     publications = await pending_download_publications(session, downloads)
     opened = await _reviews(session, downloads)
     active = {

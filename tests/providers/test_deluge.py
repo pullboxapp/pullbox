@@ -531,6 +531,13 @@ class TestGetQueue:
 class TestRemoveDownload:
     """Tests for DelugeClient.remove_download()."""
 
+    async def test_negative_acknowledgement_is_not_a_cancellation(self, monkeypatch) -> None:
+        client = _make_client()
+        rpc = AsyncMock(return_value=False)
+        monkeypatch.setattr(client, "_rpc", rpc)
+        assert not await client.remove_download("abc123", delete_files=False)
+        rpc.assert_awaited_once_with("core.remove_torrent", ["abc123", False])
+
     async def test_remove_without_files(self) -> None:
         client = _make_client()
         client._authenticated = True

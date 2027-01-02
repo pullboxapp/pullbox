@@ -298,6 +298,13 @@ class SABnzbdClient:
         logger.debug("sabnzbd_queue_fetched", count=len(results))
         return results
 
+    async def cancel_queued(self, external_id: str) -> bool:
+        """Require acknowledgement for this queue item only. Never fall back to history."""
+        result = await self._request(
+            {"mode": "queue", "name": "delete", "value": external_id, "del_files": "0"}
+        )
+        return result.get("status") is True and result.get("nzo_ids") == [external_id]
+
     async def remove_download(
         self,
         external_id: str,
