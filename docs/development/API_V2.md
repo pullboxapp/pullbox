@@ -613,16 +613,35 @@ clear a hold, delete a file or remove a history entry.
 
 | Effect | Flag | What happens |
 | --- | --- | --- |
-| `retry_once` | `confirm_retry` | Retry one failed transfer on the original configured client, with no automatic resubmission. |
+| `retry_once` | `confirm_retry` | Retry one failed transfer on the original configured client or verified direct route, with no automatic resubmission. |
+| `recreate_missing_bundle` | `confirm_retry` | Verify the original AirDC++ bundle is missing and the file hash is absent from the queue, then request the same file once. |
 | `cancel_transfer` | `confirm_cancel` | Check the exact active queue item and request its removal without deleting data. |
-| `stop_scheduled_retry` | `confirm_cancel` | Stop the pending retry locally without contacting the client. |
+| `stop_scheduled_retry` | `confirm_cancel` | Stop a pending retry locally. AirDC++ also requires a read-only queue check at confirmation. |
+| `stop_paused_direct` | `confirm_cancel` | Close a paused, idle direct attempt while keeping the partial file and its checkpoint. |
 
 Retries and scheduled stops support SABnzbd, NZBGet, qBittorrent,
 Transmission and Deluge. Active cancellation excludes NZBGet because
-file preservation cannot be guaranteed. Direct and AirDC++ transfers,
-unverified destinations, unconfirmed submissions, replacements and
-post-processing recoveries are not eligible. A retry also respects
+file preservation cannot be guaranteed. Unverified destinations, unconfirmed
+submissions, replacements and post-processing recoveries are not eligible.
+A retry also respects
 ownership, manual skips, competing downloads, rejections and blocks.
+
+**Direct downloads:** Only a failed, transient transfer with a single
+verified provider, file and mirror can be retried. The saved plan must
+still cover the requested issue. Partial files, retained data, blocked
+routes and fallback choices require review outside this action. A
+successful retry approval dispatches one local worker. A restart does
+not repeat the transfer. Only paused work and future scheduled retries
+can be stopped, never an active worker.
+
+**AirDC++:** Retry requires a previously confirmed bundle reported
+missing by the original client. A queue lookup failure is not proof of
+absence. A local stop is available only before a scheduled retry of a
+rejected request, with no bundle and no corresponding queue file.
+Neither action removes a bundle. A merged result or lost acknowledgement
+returns HTTP 202. Check `GET /downloads/{download_id}` for recovery status.
+Pullbox checks for the exact file after five minutes and either reconnects
+or leaves the request for review in Intervention, without resending.
 
 Approvals are valid once for the same key, worker, action and reviewed
 transfer for at most ten minutes. A restart, eviction or changed transfer

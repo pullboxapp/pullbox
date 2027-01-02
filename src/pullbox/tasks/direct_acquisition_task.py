@@ -123,6 +123,23 @@ class DirectAcquisitionRunner:
                 initial_source=initial_source,
             )
 
+    async def apply_reviewed(
+        self,
+        acquisition_id: int,
+        claim: Callable[[], Awaitable[int | None]],
+    ) -> bool:
+        """Commit a local stop or launch the sole approved artifact while idle."""
+        async with self._lock:
+            if any(
+                key[0] == acquisition_id and not run.task.done()
+                for key, run in self._active.items()
+            ):
+                return False
+            artifact_id = await claim()
+            if artifact_id is not None:
+                self._start_locked(acquisition_id, artifact_id, initial_source=None)
+            return True
+
     async def cancel(self, acquisition_id: int) -> bool:
         """Signal cooperative cancellation for an active direct acquisition."""
         async with self._lock:
@@ -325,12 +342,26 @@ class DirectAcquisitionRunner:
                 now=now or datetime.now(UTC),
                 limit=limit,
             )
-            recoverable = [
-                (attempt.id, artifact.id)
-                for attempt in attempts
-                for artifact in attempt.artifact_attempts
-                if artifact.is_selected
-            ]
+            recoverable = []
+            for attempt in attempts:
+                for artifact in attempt.artifact_attempts:
+                    if not artifact.is_selected:
+                        continue
+                    if attempt.plan_snapshot.get(
+                        "reviewed_retry_once"
+                    ) is True and attempt.state not in {
+                        DirectAcquisitionState.VALIDATING,
+                        DirectAcquisitionState.POST_PROCESSING,
+                    }:
+                        # An interrupted one-use approval cannot authorize another transfer.
+                        async with self._lock:
+                            active = self._active.get((attempt.id, artifact.id))
+                            if active is None or active.task.done():
+                                await self._mark_unexpected_failure(
+                                    session, acquisition_id=attempt.id, artifact_id=artifact.id
+                                )
+                        continue
+                    recoverable.append((attempt.id, artifact.id))
         recovered = 0
         for acquisition_id, artifact_id in recoverable:
             if await self.dispatch(acquisition_id, artifact_id):
@@ -411,6 +442,16 @@ class DirectAcquisitionRunner:
         if current is not None and not current.task.done():
             return False
         await self._mark_queued(acquisition_id, artifact_id)
+        return self._start_locked(acquisition_id, artifact_id, initial_source=initial_source)
+
+    def _start_locked(
+        self,
+        acquisition_id: int,
+        artifact_id: int,
+        *,
+        initial_source: HostResolutionRequest | None,
+    ) -> bool:
+        key = (acquisition_id, artifact_id)
         cancel_event = asyncio.Event()
         task = asyncio.create_task(
             self._run(

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 
 AUTO_WINDOW = timedelta(minutes=30)
+AIRDC_RETRY_PENDING = "Checking AirDC++ for the reviewed retry. Do not resubmit."
 UNCONFIRMED = (
     "The download client did not confirm this request. Check its queue and history. "
     "Clear the hold in Downloads only if the request was not accepted."
@@ -76,6 +77,13 @@ def _timestamp(value: object) -> datetime | None:
 
 def recovery_status(row: DownloadHistory) -> RecoveryStatus | None:
     """Both surfaces show the same safe explanation, never raw client responses."""
+    if (
+        row.state == DownloadState.QUEUED
+        and row.download_client == DownloadClientType.AIRDCPP
+        and row.error_message == AIRDC_RETRY_PENDING
+        and not row.external_id
+    ):
+        return RecoveryStatus("Checking AirDC++", AIRDC_RETRY_PENDING)
     if not is_submission_hold(row):
         return None
     if awaiting_client(row):

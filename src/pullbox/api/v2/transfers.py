@@ -39,7 +39,7 @@ async def preview_transfer(
     key: Operator,
     body: TransferRequest,
 ) -> TransferPreview:
-    """Review a retry, active cancellation or scheduled retry stop without client I/O."""
+    """Review one retry, queue cancellation or local stop without client I/O."""
     plan = await transfers.prepare(session, download_id, body.action)
     (record,) = await download_records(session, [plan.row])
     return TransferPreview(

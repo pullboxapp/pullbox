@@ -8,7 +8,13 @@ from pullbox.api.v2.contracts import Input
 from pullbox.schemas.api_acquisition import DownloadRecord, Token
 
 type TransferAction = Literal["retry", "cancel"]
-type TransferEffect = Literal["retry_once", "stop_scheduled_retry", "cancel_transfer"]
+type TransferEffect = Literal[
+    "retry_once",
+    "stop_scheduled_retry",
+    "cancel_transfer",
+    "stop_paused_direct",
+    "recreate_missing_bundle",
+]
 
 
 class TransferRequest(Input):
