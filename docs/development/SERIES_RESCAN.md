@@ -128,7 +128,8 @@ final artifact at registration. A verified deferred metadata write advances
 that checksum without replacing the original import proof. Re-registering an
 existing file does not reset a missing or disputed checksum.
 
-**Utilities > Reconcile metadata > Legacy file checksums** offers two reviews:
+**Utilities > Library Records > Reconcile library metadata > Legacy file checksums**
+offers two reviews. Neither review approves a [file synchronization](METADATA_DATA_CONTRACT.md#synchronize-library-metadata):
 
 - **Review legacy checksums** distinguishes verified conversions, older
   imports without a recorded output checksum and verified AirDC++ transfers.

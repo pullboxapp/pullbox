@@ -1,46 +1,74 @@
 # Series-to-Comic Metadata Propagation
 
-The series detail Metadata card has a separate **Update comic metadata** action.
-Saving a series or series.json does not trigger comic-file changes.
+This guide covers one series and its registered comics. For a library-wide
+preview or an explicit write independent of automatic settings, see
+[Synchronize library metadata](METADATA_DATA_CONTRACT.md#synchronize-library-metadata).
+An editor save, a sidecar write and a comic update are separate outcomes.
 
 ## Operator Workflow
 
-1. Select series fields explicitly. No fields are selected for a new preview.
-2. Preview comic files in the background. No files or metadata records are changed.
-3. Review the per-file differences. Select all ready files or individual issues.
-4. Apply the selected files. Progress uses the shared utility operation component.
-5. Review individual failures through **Review issue**, or retry unfinished writes.
+In **Settings > Metadata > Refresh policy**, check both switches before
+predicting the effect of a Series save or refresh:
 
-Every new write must include the selected issue IDs, even for **Select all**.
-The API rejects an omitted, null, or empty `issue_ids` list without queuing a job.
+| Synchronize series.json | Synchronize comic files | Eligible outputs in addition to the library |
+| --- | --- | --- |
+| Off | Off | Neither file destination |
+| On | Off | Managed series folders only |
+| Off | On | Shared fields in managed CBZ files only |
+| On | On | Both, with independent eligibility and results |
 
-Preview and write results are paginated inside the scrollable standard modal.
-The modal may be closed while work continues in Background activity and Utilities.
-If a restart pauses the job, reopen **Update comic metadata** and choose
-**Resume preview** or **Resume update**. Resuming uses the same job and selection.
-Finishing a preview still requires a separate confirmation before any write.
-If recovery cannot verify a published file, **Review issue** opens that issue's
-Library File information. The old batch cannot be retried. Use **Preview comic
-files** to select other ready issues; the unverified comic is left out and its
-file reservation is retained. Reviewing it does not accept a replacement.
-Cancellation stops unfinished work; a published file finishes journal accounting.
-If you cancel before the worker starts, the dialog lists the cancelled issues
-even after refresh. **Retry unfinished files** retries only the original write
-selection. A cancelled preview is not approval: use **Preview comic files** again.
-Retry retains the original operation IDs and approvals. Already-published files
-recover from their journals rather than being rewritten. Changed files or metadata
-require a new preview; retry does not silently approve new content.
-After a retry, the result count and pages cover the entire original write
-selection, including issues completed on a previous attempt. Only unfinished
-issues run again. Issues left out of the write are not counted as updated;
-use **Preview comic files** to see their current status and **Review issue**
-for a file that needs attention.
+First account setup with an empty library enables each unset switch. Existing
+settings are retained. Do not assume an unset value on an existing installation
+is enabled. Import, download and explicit manual file approvals are separate.
+
+### Automatic synchronization
+
+The [Series editor](SERIES_METADATA_EDITOR.md) saves library values and
+queues eligible work. Its internal `library_only` mode excludes sidecars,
+**not** independently enabled comic synchronization. A shared-field change
+can queue a comic job even in that mode. A series refresh can also check
+existing projections when there is no new value. A sidecar write by itself
+does not authorize an XML update.
+
+The worker compares the prior library projection, saved values and managed
+file evidence. Update matching values; leave conflicting or protected data
+for review. Follow progress in Background Activity or Utilities > Queue.
+A successful save or queued job does not prove that every file was written.
+A clean Metadata Sources card has no permanent file action.
+
+### Review and recovery
+
+1. When **Review comic files** appears on Series Details, inspect the affected
+   files. Use **Review issue** for conflicting values. A Rescan report concerns
+   the files it registered, not all other issues in the series.
+2. For an explicit field update, select fields, choose **Preview comic files**
+   and review the per-file differences. A preview does not change the comics.
+3. Choose individual ready files or **Select all ready files**, then confirm
+   the update. The internal write request needs the preview job ID and a
+   nonempty list of exact issue IDs. This is not a public API operation.
+4. Closing the dialog leaves the job running. For a paused job choose
+   **Resume preview** or **Resume update**. A completed preview still requires
+   separate approval. Cancellation stops unfinished work, not completed writes.
+5. Use **Retry unfinished files** only when offered. Retry retains the original
+   operation IDs and approvals; completed targets remain in the report. A
+   cancelled preview or changed evidence requires a fresh review. If a
+   publication cannot be verified, keep its reservation and investigate
+   the issue's Library File rather than retrying the old batch.
+
+For a size-only block on an eligible sync, **Allow once and sync** covers
+the reviewed operation. **Allow for this file and sync** also remembers the
+verified file for [Rescan](SERIES_RESCAN.md). Neither changes the global limit
+or waives other checks. Replacements need fresh approval.
 
 ## Boundaries
 
-- Fields: series name, publisher, language, publication format, sort name, start year,
-  volume, total volumes and alternate publication titles. Start year and volume use the existing Metron series mappings, not
-  issue dates or issue numbering.
+- Manual fields: series name, publisher, language, publication format, sort
+  name, start year, series volume, total volumes and alternate publication
+  titles. Start year and series volume are not issue dates or issue numbering.
+- Automatic synchronization also projects inherited genres to both XML files.
+  An explicit issue list, a protected blank or contrary file evidence stops
+  replacement. Do not turn a default into a saved issue edit. Keywords stay
+  in the library and eligible series sidecars, not the comic XML.
 - Issue count is not a selectable propagation field. Refresh can advance
   ComicInfo `Count` and MetronInfo `Series/IssueCount` together when the
   saved catalog is complete and verified, both values match a smaller
@@ -62,8 +90,9 @@ for a file that needs attention.
   path and size signature when there is no later file checksum. That fallback
   is not valid for imports, conversions or metadata publications. With no
   saved checksum, review the count in Edit metadata or check eligible copies
-  under **Utilities > Reconcile metadata > Legacy file checksums > Review
-  current copies**. Confirm only a copy you trust, then synchronize again.
+  under **Utilities > Library Records > Reconcile library metadata > Legacy
+  file checksums > Review current copies**. Confirm only a copy you trust,
+  then synchronize again.
 - A provisional ComicInfo import can regain a missing publisher prefix in the
   series title, or drop a trailing " - Volume" on a volume run. Both Comic Vine
   IDs, the issue number, start year, publisher and original import title must
@@ -100,9 +129,11 @@ for a file that needs attention.
   An empty library value does not erase embedded titles unless you explicitly cleared
   the field in the series editor. Selecting only this field preserves the original
   `ComicInfo.xml` bytes. It is unrelated to alternate names used for matching downloads.
-- Only registered managed CBZ/ZIP files with verified issue/series bindings and a
-  reconciled XML pair qualify. Missing pairs link to the issue's existing metadata
-  review workflow; the batch does not invent unreviewed issue metadata.
+- Only registered managed CBZ files with verified issue/series bindings
+  qualify. Explicit field propagation needs a reconciled XML pair. Automatic
+  synchronization can complete a missing document through the guarded issue
+  writer when additive and safe. Otherwise review the issue; do not invent
+  missing metadata.
 - Reference-only files, read-only roots, native archives requiring conversion,
   unfinished import/rollback work, identity disagreements, unsupported XML and protected
   issue-level corrections remain unchanged and receive per-file explanations.

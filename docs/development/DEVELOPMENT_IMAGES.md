@@ -59,7 +59,12 @@ aggregates, preflight-only checks, release-sync shortcuts, skipped jobs, older
 successful runs superseded by failures, and another commit's checks do not
 qualify. Missing or malformed API evidence blocks publication.
 
-The edge following PR #198 may use its reviewed inventory of 52 High findings
+### Historical edge exception (expired)
+
+The following record explains earlier releases. The December 8, 2026
+deadline has passed. None of these approvals authorize a new build.
+
+The edge following PR #198 could use its reviewed inventory of 52 High findings
 only on the exact merge commit of the release-controls PR. Its first parent must
 be the merge of #198 (`bfe720976d50c0a9f26c848039cf0d8c9dd0676a`), with no
 application changes. The image identifies the controls merge as its revision.
@@ -96,6 +101,8 @@ application commit, its named CI/security files, the exact policy checksum,
 unchanged DHI base manifests and the original December 8 deadline. New findings,
 available fixes, a changed inventory, another source commit, stable tags or
 future edge builds are not authorized by this grant.
+
+### Promotion checks
 
 Immediately before edge promotion, both architectures are scanned again from
 the signed immutable index. Signing-only retries retain the image generation,

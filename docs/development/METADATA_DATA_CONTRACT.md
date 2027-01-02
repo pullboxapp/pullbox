@@ -12,7 +12,7 @@ must be explainable from persisted library state without contacting a provider.
 
 ## The twelve rules
 
-1. **Standardized persistence.** Import, add, link, refresh, enrichment,
+1. **Standardized persistence.** Import, add, link, refresh, discovery,
    reconciliation, editor, API, acquisition, rescan and upgrade paths must
    apply the same field-specific validation and normalization before writing.
    Store queryable typed values, not display strings. Save accepted columns,
@@ -119,6 +119,35 @@ must be explainable from persisted library state without contacting a provider.
     where the distinction matters. Missing artwork may use a placeholder.
     Fetching artwork is not a metadata refresh.
 
+## Field ownership and normalization
+
+Apply these rules at acceptance, not by rewriting history when a page opens.
+Normalize equivalent representations before deciding that two facts conflict.
+Retain their source spellings and precision as evidence. Never normalize a
+missing value into a guess or replace a protected blank.
+
+| Owner | Accepted facts and boundaries |
+| --- | --- |
+| [Series](SERIES_METADATA_EDITOR.md#field-inventory) | Title and sort title, alternate publication titles, description, publisher, imprint, dates, status, country, language, publication notes, series volume, total volumes, distribution, genres and keywords. A series run, number of volumes and catalog issue count are three different facts. |
+| [Issue](ISSUE_METADATA_EDITOR.md#current-field-inventory) | Title and ordered story titles, alternative issue number, dates and their precision, summaries, exact creator roles, appearances, descriptive story arcs, content rating, imprint override, indicia publisher, cover brands, edition identifiers, prices and catalog length. Keep identity and tracked membership changes in their own reviewed workflows. |
+| [Physical details](ISSUE_METADATA_EDITOR.md#publication-fields-and-inheritance) | Publication type, issue designation, edition, binding, construction, volume designation and number, cover and interior color, cover type, paper stock, dimensions and printed frequency. Legacy type and format fields are not a second set of editor controls. |
+| [Relationships](#relationship-requirements) | Preserve provider evidence separately from accepted bylines, roles, identities, story membership and variant listings. Correcting a label is not permission to merge profiles or assign a file. |
+| Registered file | Its checksum, measured page count, original evidence and manual digital cover choice. An exact edition link does not prove ownership of that cover. |
+
+- Store recognized language and country values as ISO 639-1 and ISO 3166-1
+  alpha-2 codes. Display labels such as `en - English` are not storage values.
+  Use reviewed publisher aliases and publisher-specific imprints. Do not
+  normalize an issue's legal indicia publisher into its series publisher.
+- Keep an exact amount, ISO 4217 currency and country separate. A bare symbol
+  does not prove currency; currency does not establish a country. Preserve
+  zero and precision. Distinguish cover, publication and Store dates. Never
+  invent a month or day to make partial dates match.
+- Resolve an issue value or protected blank first. Only then consider an
+  unambiguous default, independently per field. Distribution and imprint
+  can follow the series. Genres and keywords can use verified story consensus
+  when the series has no list. Keep keywords out of comic XML. Follow the
+  Issue guide for the narrower rules on disputed and physical defaults.
+
 ## Read and write boundaries
 
 | Operation | Permitted behavior |
@@ -132,11 +161,35 @@ must be explainable from persisted library state without contacting a provider.
 | Synchronize | Project approved values to eligible destinations. Respect file identity, safety, locks and conflicts. Preserve unsupported information and nested XML. Retry independently of provider access. |
 | Remove, unlink or delete | Distinguish removing a relationship, unlinking its provider, deleting a file and deleting an entity. Show affected dependents and never resurrect excluded associations on refresh. |
 
+### Refresh library metadata
+
+**Utilities > Library Records** has three distinct actions. Choose by
+destination, not by whether a comic exists. Refresh is the successor to
+Enrich; internal job and URL names may retain the old term. It is not the
+same as **Refresh metadata** on an individual record.
+
+- Select scope, catalogs and field groups. **Missing values only** is the
+  default. **Refresh existing metadata** also considers eligible
+  provider-managed values. Never demote a stronger accepted value just
+  because its provider is unavailable or outside the selected scope.
+- Use local catalogs or explicitly include eligible cached API results.
+  Core preview and Apply are library-only. Opening the utility does not
+  authorize live requests. Separately initiated discovery, profile or
+  [LOCG Overview](LOCG_METADATA_ENRICHMENT.md#live-provider-and-cache-boundaries)
+  jobs have their own source choices and limits.
+- Preview changes and provenance. Recheck the signed scope, mode, groups,
+  identities, evidence, protections and revisions on Apply. Keep the same
+  scope through pause and resume, including missing-only scope for older
+  jobs. A successful update is not file approval.
+
 ### Reconcile library metadata
 
 - Reconcile is offline and library-only. Start a background comparison explicitly.
   A Refresh Apply handoff uses only its completed records; never expand an issue
   to its siblings. Reopening a saved preview must not read the files again.
+- Filter **Metadata conflicts** by series title or review the whole managed
+  scope. Wait for a complete preview before resolving Title, Summary, Cover
+  date or Store date. Verify file evidence for missing summaries or prices.
 - Separate verified gaps from disagreements, protected fields, optional cleanup
   and differences which only require a later file update. Do not treat an absent
   library file as a missing registered file.
@@ -146,9 +199,26 @@ must be explainable from persisted library state without contacting a provider.
   retains its embedded source, not a manual lock. Save the selected fields,
   provenance and receipt together. Require a new comparison for any remaining
   fields on that record.
-- No decision here permits writing a comic, series.json, linking providers or
-  changing relationships. Use the corresponding identity or metadata editor
-  where additional confirmation is required.
+- **Metadata conflicts** decisions do not authorize writing a comic or
+  `series.json`, linking providers or changing memberships. Keep specialized
+  publisher, imprint, publication, character and checksum reviews separate.
+  A checksum confirmation establishes a file baseline, not a metadata choice.
+
+### Synchronize library metadata
+
+- Preview offline from the library to eligible managed `series.json` folders,
+  CBZs or both. Use the requested library scope or an exact handoff from
+  Refresh Apply or saved conflict decisions. A handoff is not permission to
+  include siblings or a parent. It never carries write approval.
+- Select eligible rows on the current page (up to ten) and choose
+  **Write selected files**. A signed selection can queue work only once.
+  Nothing is preselected. A series row covers its listed folders; a comic
+  row covers both XML documents. Revalidate the selection before writing.
+  A submitted job is not a completed write. Check Queue and History for
+  per-file outcomes and preview again if evidence changes.
+- Manual confirmation does not require enabling automatic synchronization
+  or change those switches. For the independent effects of saving or
+  refreshing a series, see [automatic synchronization](SERIES_METADATA_PROPAGATION.md#automatic-synchronization).
 
 ### Issue file reconciliation
 
@@ -180,6 +250,10 @@ must be explainable from persisted library state without contacting a provider.
 | Story Arc | Accepted arc title, description, publisher, artwork, confirmed chapters and reading order | Use current linked issue labels. Label unresolved chapter evidence separately. Only show series publisher consensus when all chapters resolve and agree; do not override a protected blank. Derive progress from actual reading state. |
 
 ### Relationship requirements
+
+Route examples below refer to internal, authenticated browser views. They
+describe how Pullbox navigates saved relationships, not endpoints available
+to integration keys. See the [public API](API_V2.md) for that contract.
 
 - A creator credit needs an identified creator, a controlled role and its
   issue, content or cover target. A credit name may differ from a profile

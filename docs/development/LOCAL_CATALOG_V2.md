@@ -18,9 +18,10 @@ After installation:
 - A local miss does not silently fall back to online requests. The user can check
   for a catalog update; existing review and override decisions remain intact.
 - Without an installed catalog, existing Comic Vine discovery behavior remains.
-- Full metadata refresh and post-import ComicInfo enrichment retain their direct
-  Comic Vine provider path, including its batch cache and rate controls. They
-  still need the user's API key. Basic local matching does not need that key.
+- The local catalog does not need a Comic Vine API key. Requests to the
+  separate Comic Vine API still require one and use its cache and rate
+  controls. Distinguish a local-only import or preview from a linked refresh
+  with multiple enabled sources. See [Refresh priority](SERIES_METADATA_EDITOR.md#refresh-priority).
 - Catalog installation changes no library rows or files. Imports still require
   the existing review/confirmation steps before Step 4 materializes files.
 - New basic records use `metadata_source=pullbox_catalog`. Series freshness uses
@@ -117,9 +118,9 @@ and status but do not create a separate scheduler history entry.
 | `POST /api/v1/catalog/sync` | Interactive operator + CSRF | 202 queued/already queued/already running; 503 if unavailable |
 | `PATCH /api/v1/catalog/preferences` | Interactive operator + CSRF | `{ "automatic_updates": true/false }`; updated status |
 
-These routes control this Pullbox instance; they are not new Pullbox Data API
-distribution routes. Machine API keys cannot trigger downloads or change the
-preference. Settings polls only while the page is mounted and live updates are
+These are internal browser routes, not [integration API](API_V2.md) or
+Pullbox Data distribution routes. API keys cannot use them, including
+the status read. Settings polls only while the page is mounted and live updates are
 enabled; a download continues when the page is closed. Errors never include
 credentials or raw response bodies.
 

@@ -2,7 +2,7 @@
 
 **Author:** Adam Hernandez
 **Version:** 1.1
-**Last Modified:** 2026-07-29
+**Last Modified:** 2027-01-02
 
 ## Purpose
 
@@ -56,24 +56,21 @@ standard before editing code.
 
 **Current Pullbox implementation**
 
-- `docs/development/CODE_STANDARDS.md` owns coding style, typing, error
-  handling, async behavior, tests, and validation gates.
-- `docs/development/DATABASE_STANDARDS.md` owns session handling, schema
-  conventions, migrations, query safety, and database performance checks.
-- `docs/development/SECURITY_STANDARDS.md` owns authentication, CSRF, secrets,
-  security headers, dependency scanning, rate limiting, and deployment security.
-- `docs/development/INFRASTRUCTURE.md` owns CI, Docker, dependency maintenance,
-  release automation, and operational expectations.
-- `docs/development/LOGGING_STANDARDS.md` owns structured logs, event naming,
-  sensitive-data filtering, debug logging, and audit-oriented logging.
-- `docs/development/DESIGN_SYSTEM.md` owns UI layout, component contracts,
-  tokens, table behavior, empty states, and frontend polish rules.
-- `docs/development/ACCESSIBILITY_STANDARDS.md` owns accessibility behavior and
-  review checks.
-- `docs/development/UI_COPY_STYLE_STANDARDS.md` owns product copy, labels,
-  helper text, empty states, errors, and confirmation wording.
-- `docs/development/GIT_WORKFLOW.md` owns branch, commit, PR, release, and
-  signed-tag workflow.
+This overview owns the project map and the boundaries between subsystems.
+Use the following guides for detailed decisions. A delivery plan or historical
+test result does not override a current contract. Check implementation claims
+against the target checkout, not a preview of a different branch.
+
+| Responsibility | Source of truth |
+| --- | --- |
+| Engineering | [Code, tests and documentation maintenance](CODE_STANDARDS.md), [database and migrations](DATABASE_STANDARDS.md), [security and authentication](SECURITY_STANDARDS.md), [logging and diagnostics](LOGGING_STANDARDS.md) |
+| Delivery | [Branches and review](GIT_WORKFLOW.md), [CI and deployment](INFRASTRUCTURE.md), [development images](DEVELOPMENT_IMAGES.md), [dependency exception history](DEPENDENCY_AUDIT_EXCEPTIONS.md) |
+| Presentation | [Design system](DESIGN_SYSTEM.md), [accessibility](ACCESSIBILITY_STANDARDS.md), [wording and actions](UI_COPY_STYLE_STANDARDS.md) |
+| External clients | [Public integration API](API_V2.md) for supported operations and permissions, not the browser's internal handlers |
+| Metadata | [Data contract](METADATA_DATA_CONTRACT.md) for acceptance, normalization, priority, relationships, projections and the three library utilities; [delivery plan](METADATA_LIBRARY_PLAN.md) for rationale and historical milestones |
+| Editing and files | [Series](SERIES_METADATA_EDITOR.md), [Issue](ISSUE_METADATA_EDITOR.md), [series-to-comic synchronization](SERIES_METADATA_PROPAGATION.md) and [Rescan and file continuity](SERIES_RESCAN.md) |
+| Provider evidence | [Comic Vine local catalog](LOCAL_CATALOG_V2.md), [GCD Local](GCD_LOCAL.md), [GCD API](GCD_API_V2.md) and [LOCG release cache and provider](LOCG_METADATA_ENRICHMENT.md) |
+| Intake and recovery | [Import inspection and batching](IMPORT_PERFORMANCE.md), [review design and test history](IMPORT_REVIEW_REDESIGN.md), [review and recovery](IMPORT_REVIEW_RECOVERY.md), [Metron folder identities](METRON_FOLDER_IMPORT.md) and [direct pack writing](DIRECT_PACK_METADATA_WRITING.md) |
 
 **Required standard**
 
@@ -145,7 +142,11 @@ runtime into multiple services.
 - The app lifespan configures logging, restores runtime settings, registers
   event subscribers, reconciles runtime library paths, starts scheduled work,
   mounts static files, and wires API plus UI routes.
-- API routes live under `src/pullbox/api/v1/`.
+- The [public integration API](API_V2.md) lives under `src/pullbox/api/v2/`.
+  The public router supplies the OpenAPI contract and key capabilities.
+  Reading operations are registered only when Reading is enabled.
+- `src/pullbox/api/v1/` serves internal browser workflows. These routes and
+  the UI are excluded from public OpenAPI and do not accept integration keys.
 - UI routes live under `src/pullbox/ui/`.
 - Background tasks live under `src/pullbox/tasks/`.
 - Shared runtime composition lives under `src/pullbox/composition/`.
@@ -182,7 +183,8 @@ src/pullbox/
   logging.py              Application logging setup
   startup_messages.py     Startup banner and ready summary
 
-  api/                    JSON API routes, dependencies, middleware
+  api/v1/                 Internal browser handlers
+  api/v2/                 Public integration routes, contracts and permissions
   composition/            Shared provider, service, and event wiring
   core/                   Cross-cutting runtime utilities
   models/                 SQLAlchemy ORM models
@@ -291,7 +293,7 @@ External integrations are split into provider families:
 
 The active implementation includes:
 
-- ComicVine metadata.
+- Comic Vine Local/API, Metron, GCD Local/API and opt-in LOCG metadata.
 - Pullbox Data public release payloads for What's New and opt-in telemetry.
 - Newznab, Torznab, Prowlarr, and Jackett indexers.
 - SABnzbd, NZBGet, qBittorrent, Transmission, and Deluge download clients.
@@ -315,12 +317,14 @@ comparison, and confirmation flow. The link preview fetches the exact provider
 record outside a database transaction and saves an observation, not ownership.
 Confirmation reuses identity review with source-policy, local summary, and
 other-provider claim freshness checks. Conflicting provider crosswalks stop the
-preview. Linking never adds series/issues, rematches issues, or modifies files.
-The existing Refresh metadata action uses the verified links for enrichment;
-catalog refresh only considers namespaces already owning issues when a catalog
-exists. A newly linked Metron source can supply representative artwork from one
-bounded first issue page without adopting that page as issue membership.
+preview. Confirming a new link can queue a source-specific synchronization.
+Replaying the same confirmation does not enqueue it again. Distinguish
+confirming a parent from checking individual issue matches, extending an
+eligible catalog and projecting changes to files. Each has its own evidence
+and safety checks. See [Refresh priority](SERIES_METADATA_EDITOR.md#refresh-priority)
+and [automatic synchronization](SERIES_METADATA_PROPAGATION.md#automatic-synchronization).
 
+The following are internal browser routes, not public discovery endpoints.
 `/api/v1/metadata/sources` exposes operator-only configuration and connection
 checks; `/api/v1/metadata/search` requires authentication. Session writes use
 the existing CSRF contract. Database reads end before provider I/O, clients close
@@ -400,9 +404,10 @@ parent. The baseline's `copied_from` is attribution only, not a provider
 claim, refresh priority or permission to write files. Issue edits
 recheck the saved revision, identities and values and never edit the series.
 Settings > Metadata controls series.json and comic synchronization independently.
-First setup initializes both switches; upgrades preserve existing values and
-missing settings mean off. Interactive series saves project changed shared fields
-to managed CBZ files. Interactive refresh also checks for existing discrepancies
+First account setup in an empty library initializes unset switches; upgrades
+preserve existing values and missing settings mean off. With comic sync
+enabled, interactive series saves queue changed shared fields for managed
+CBZ files. Interactive refresh also checks for existing discrepancies
 when the provider returns no changes. Interactive catalog refresh can defer
 a number-only collision with a verified library issue when the incoming row
 has no crosswalk, no existing provider claim and no owner. That provider row
@@ -419,8 +424,9 @@ additive and respects protected fields. One unknown embedded issue ID needs
 an existing verified issue ID, a verified parent and a unique exact match in
 a complete bounded catalog. Later finalized writes trigger a fresh comparison
 before a series exception clears, without rewriting historical job outcomes.
-Clean files are not rewritten. Metadata Sources
-shows progress and actionable exceptions, not a permanent file menu.
+Clean files are not rewritten. Background Activity and Utilities > Queue
+show progress. Metadata Sources shows actionable exceptions, not a permanent
+file menu.
 This policy does not enable import, conversion or acquisition writers.
 File writes additionally require an exact XML preview and the original
 file job and receipt checks. The shared Issue editor can submit the preview
@@ -1369,7 +1375,8 @@ read-only. Native HTTPS uses the normal Pullbox listener port.
 Security-sensitive behavior includes:
 
 - Session authentication for the UI.
-- API-key authentication for API clients.
+- Scoped API-key authentication only for the public v2 router. Interactive
+  access and local sign-in cannot substitute for an integration key.
 - CSRF protection for unsafe session-authenticated requests.
 - Fernet encryption for stored integration credentials.
 - Sanitized logs and error responses.

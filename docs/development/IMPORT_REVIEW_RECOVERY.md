@@ -491,11 +491,14 @@ imported series, files and materialized Story Arcs are protected. Neither
 action changes comic files. The ten-minute preview is tied to the operator,
 filters and exact job selection. Repeat the preview if the selection changes.
 
-API clients must preview with `POST /api/v1/import/history/cleanup-preview`
-using `search`, `status` and `handling` as applicable. Send the same filters
-and returned `preview_token` to `POST /api/v1/import/history/archive-finished`
-(interactive operators) or `DELETE /api/v1/import/history` with the additional
-`confirmation` field set to `CLEAR`. Unconfirmed bulk deletes are rejected.
+These are internal browser operations, not part of the [integration API](API_V2.md).
+API keys cannot preview, archive or delete import history. The browser uses
+session authentication and CSRF protection. It previews cleanup with
+`POST /api/v1/import/history/cleanup-preview` using `search`, `status` and
+`handling` as applicable. The same filters and returned `preview_token` are
+required for `POST /api/v1/import/history/archive-finished` (interactive
+operators) or `DELETE /api/v1/import/history` (also requires `confirmation`
+set to `CLEAR`). Unconfirmed bulk deletes are rejected.
 
 ## Building A Clean Pullbox Library
 

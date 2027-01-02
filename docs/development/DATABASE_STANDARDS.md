@@ -2,7 +2,7 @@
 
 **Author:** Adam Hernandez
 **Version:** 1.0
-**Last Modified:** 2026-05-15
+**Last Modified:** 2027-01-02
 
 ## Purpose
 
@@ -413,7 +413,7 @@ evidence separately from active ownership. Automatic writers use the shared
 attachment service; non-verifying observations cannot acquire ownership or clear
 a rejected/conflicted decision. Stale and conflicted owners retain uniqueness.
 
-The interactive `/api/v1/metadata-identities/{kind}/{local_id}` endpoints list
+The internal browser endpoints at `/api/v1/metadata-identities/{kind}/{local_id}` list
 bounded saved claims, preview one saved event, and confirm/reject that event.
 Writes require operator authentication, shared CSRF protection, and a current
 review fingerprint/revision. The server supplies the actor; clients cannot
@@ -512,7 +512,9 @@ also verify the issue's actual parent still owns the confirmed LOCG series link.
 Cache facts and issue proofs are rechecked under the existing refresh locks after
 provider I/O. This adds no issue identities, provider requests or local issues.
 User edits/clears, archive disagreement and stronger values remain protected;
-store dates never become cover dates. Refresh itself writes no archive or sidecar.
+store dates never become cover dates. The release-context transaction does
+not write files. A refresh can independently schedule eligible file updates
+under the [synchronization settings](SERIES_METADATA_PROPAGATION.md#operator-workflow).
 Individual issue refresh captures only its target's metadata state, but release
 resolution still considers sibling candidates; a newly ambiguous sibling match
 aborts the refresh before values, credits or provenance are written.

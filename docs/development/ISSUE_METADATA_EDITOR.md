@@ -2,30 +2,33 @@
 
 ## User Workflow
 
-Choose **Metadata Sources > Edit metadata** on an issue, even before acquiring
-a file. The library is always the editing target. Edit the title, alternative issue number,
-final order cutoff,
-story arcs, genres, keywords, cover and interior colors,
-summary, notes, review, cover date,
-publication date, store date, catalog page count, content rating, imprint,
-indicia publisher, cover brands, publication frequency, creator credits,
-variant name, edition format, cover type, printing, distributor SKU,
-cover prices, ISBN, UPC or GTIN. The lock protects a value
-(including a blank) from refresh. Undo restores the saved value without changing
-the lock. Closing with unsaved changes asks whether to discard them.
+Choose **Metadata Sources > Edit metadata** on an issue, even before
+acquiring a file. Edit the accepted library record, not a provider's profile
+or the raw XML. See the [field inventory](#current-field-inventory) for
+editable fields, compatibility values and file projections. Use the
+[Series editor](SERIES_METADATA_EDITOR.md) for series-wide facts.
+
+A lock protects a value, including a blank, from refresh. Undo restores the
+saved value without changing its lock. Closing with unsaved changes asks
+whether to discard them. File updates depend on the save path and settings;
+a library-only issue save rejects stale drafts and does not write files.
 
 Opening uses local details, cached values and the last successful comparison
 for each verified provider link. **Fetch provider values** asks enabled APIs
 for current values under the matching parent series. If a provider times out,
 is temporarily unavailable or rate limits requests, its previous choices
 remain available with their original check time. Changing the issue or
-parent link requires a new comparison. Refresh never applies saved comparisons.
+parent link requires a new comparison. Retaining a comparison does not
+authorize refresh to use stale or unverified evidence.
 Choosing a comparison value records its provider or XML document without
 refreshing or linking anything. **Selected source** identifies the pending
 choice; **Saved source** changes only after saving. Choose a source again
 to correct the attribution even when the text matches. Typing a correction
 instead saves it as **Custom**. Changing the lock alone preserves the source.
-Library saves reject stale drafts and do not write files.
+See the [acceptance rules](METADATA_DATA_CONTRACT.md#the-twelve-rules) for
+how provider choices, overrides, protected blanks and defaults interact.
+
+### Publication fields and inheritance
 
 **Publication type**, **Issue designation**, **Edition**, **Binding**,
 **Construction**, **Distribution**, **Imprint**, **Genres** and **Keywords**
@@ -61,6 +64,8 @@ the source changes later. Clear an override and save unlocked to follow the
 default again. To keep a field empty, clear it and lock it before saving.
 Unlocking a protected blank allows inheritance again. Inherited genres retain
 their separate file synchronization safeguards; keywords remain library only.
+
+### Embedded evidence and compatibility
 
 Pullbox selects ComicInfo.xml and MetronInfo.xml independently, ignoring
 capitalization. A single copy at the archive root takes precedence over all
@@ -301,18 +306,20 @@ Pullbox never guesses a country from a currency. A file write needs a country
 on every price and keeps the currency in the library. Repeated countries,
 zero amounts, decimal spelling and order are preserved.
 
-**Variant name**, **Cover type** and **Printing** describe your edition in the
-library only. A linked GCD issue can offer its name, such as Direct Edition,
-even without a barcode or price. Check it against your copy before choosing.
-LOCG can supply cover type. Printing remains manual. Each field can be locked or cleared
-independently. These labels do not change either XML file, the tracked issue,
-its artwork, prices or barcodes.
+**Physical publication details** separates the kind of publication from
+its construction. Use **Publication type** for the item, **Issue designation**
+for Regular, Annual or Special, and **Edition** for labels such as Omnibus.
+**Binding** can be Hardcover or Trade Paperback; **Construction** can be
+Squarebound. **Cover type** describes a finish such as Foil. Set **Volume
+designation** (Volume, Book or Part) and **Volume number** together for a
+numbered book. They share a lock and do not renumber the issue or series.
 
-**Edition format** describes this copy, for example `Trade paperback` or
-`Oversized hardcover`. Use **Cover type** for a finish such as `Foil`.
-Use the verified edition's format or enter it manually; a series can have more than one format. This
-library-only field does not change the series format, issue type, filename
-or the Format tag in either XML document.
+There are no separate **Edition format**, **Variant name** or **Printing**
+controls. Preserve legacy fields and verified provider observations for
+classification, matching and variant attribution. They are not evidence
+that a particular file contains that cover. On **Library File**, choose
+**Digital cover** and **Save cover** for the individual file. Unidentified
+is the default; a provider match alone does not make this decision.
 
 **Distributor SKU** is the distributor's order code for this edition.
 Enter up to 40 printable characters on one line. Pullbox keeps the exact
@@ -330,8 +337,8 @@ independent linked providers must agree. GCD Local and GCD API count once.
 An ambiguous alternate cover or a conflicting code needs manual selection.
 An identity-only link to a different GCD printing is not an edition match.
 
-On an exact match, prices, ISBN, UPC, GTIN, variant name, cover type, format
-and distributor SKU follow field priority and locks. A bare dollar sign
+An exact edition match makes the verified identifiers, price and edition
+evidence eligible for field priority and lock checks. A bare dollar sign
 does not identify a currency. A price with currency but no country stays
 in the library; Pullbox never guesses a country to write MetronInfo.xml.
 
@@ -345,9 +352,9 @@ value keeps its source, while typing your own value records **Custom**.
 For a managed CBZ, the editor also compares eligible ComicInfo.xml and
 MetronInfo.xml values. Choose **Save changes**. Settings > Metadata
 controls synchronization for managed comics and series.json independently.
-New setups start with both enabled. Existing installations keep their saved
-settings; unset switches are off. If automatic comic synchronization is off,
-choose **Review comic file** to include this comic explicitly.
+See the [synchronization matrix](SERIES_METADATA_PROPAGATION.md#operator-workflow)
+for first setup and existing libraries. If automatic comic synchronization
+is off, choose **Review comic file** to include this comic explicitly.
 Pullbox checks both XML documents before queuing the update. You do not need to
 lock a field to write its new value. The lock controls future refreshes.
 
@@ -649,8 +656,10 @@ the incoming comic is a choice, not proof of where the library value came from.
 
 For an issue linked to ComicVine and a second verified provider, opening the
 issue does not fill a blank description from ComicVine. Use **Refresh metadata**
-to apply the saved core provider order. Refresh changes the library, not the
-comic. GCD issue summaries are plain text in the editor and both XML documents:
+to apply the saved core provider order. Refresh updates library metadata.
+With **Synchronize comic files** enabled, the same action can also trigger
+a guarded update of the managed comic. GCD issue summaries are plain text
+in the editor and both XML documents:
 an ampersand stays an ampersand and literal markup stays text.
 
 Comic Vine descriptions keep headings and paragraphs separate, with line breaks
@@ -796,6 +805,10 @@ or a stale link does not produce an issue shortcut.
 
 ## Current Field Inventory
 
+This table includes preservation and read-only mappings, not just inputs.
+An inherited default is not a stored issue override. Library-only physical
+attributes do not authorize rewriting either XML document's Format tag.
+
 | Field | Type / validation | ComicInfo | MetronInfo | Behavior |
 | --- | --- | --- | --- | --- |
 | Title | Bounded text | Title | CollectionTitle on verified collected editions; otherwise a single Stories/Story when not separately reviewed | Editing the book title does not replace an anthology's contents. |
@@ -805,19 +818,25 @@ or a stale link does not produce an issue shortcut.
 | Summary | Bounded text | Summary | Summary | Editable |
 | Review, scan information | Separate multiline text fields, up to 20,000 characters each | Review, ScanInformation | No native equivalent | Choose a library or ComicInfo value, enter text, or explicitly clear. Neither field changes the summary, Notes, or MetronInfo. |
 | Main character or team | Preserved | MainCharacterOrTeam | No native equivalent | Independent of Characters and Teams. |
-| Alternate series, number in alternate series | Single-line text, up to 255 characters each | AlternateSeries, AlternateNumber | No native equivalent | Crossover grouping and position; neither changes the tracked series or issue. |
-| Total in alternate series | Whole number from 0 to 2147483647, or -1 for unknown | AlternateCount | No native equivalent | Descriptive only; does not add issues or change the parent series count. |
+| Crossover series, position and total | Preserved legacy values | AlternateSeries, AlternateNumber, AlternateCount | Review compatible labels under Story arcs. No standalone controls or automatic change to tracked membership. |
 | Alternative issue number | Single-line text, up to 255 characters | No native equivalent | AlternativeNumber | Kept separate from the crossover position. Both number fields preserve letters and leading zeros. |
 | Manga volume | Preserved | No native equivalent | MangaVolume | Keeps leading zeros and letters. Independent of the series volume. |
 | Reprints | Up to 128 distinct entries, one per line, up to 4096 characters each | No native equivalent | Reprints/Reprint | Commas are part of the label. Exact, unambiguous retained labels keep their IDs when reordered. Renamed and new entries receive no ID. Clearing removes the list, not any comic. |
 | Universes | Up to 128 distinct pairs of name and optional designation, up to 4096 printable characters per value | No native equivalent | Universes/Universe/Name and Designation | Add, reorder, remove, or correct pairs. Two universes can share a name. IDs stay with exact, unambiguous retained pairs and are never copied onto a renamed or redesignated entry. |
-| Black and white | Unknown, No, Yes, or clear | BlackAndWhite | No native equivalent | Clear removes the field; it does not mean No. |
+| Publication type, Issue designation, Edition, Binding and Construction | Controlled choices | None directly | None directly | Physical publication details. Legacy classification and the owned cover are separate. |
+| Volume designation and Volume number | Paired book label and number | None | None | Not the series volume or total volumes. |
+| Distribution | Controlled issue override | None | None | Follows an unambiguous series default unless overridden or protected. |
+| Cover color, Cover type, Paper stock and Dimensions | Standard choices or validated custom measurements for dimensions | None | None | Keep cover characteristics separate from the interior. |
+| Interior color | Controlled choice | BlackAndWhite when representable | No native equivalent | No separate Black and white control. Inheritance alone does not write this flag. |
+| Keywords | Ordered labels | None | None | Library only; individual keywords can contain commas. |
+| Final order cutoff | Calendar date | None | None | Library only; not the Store date. |
+| Distributor SKU | Printable code up to 40 characters | None | None | Not a barcode or provider ID. |
 | Manga | Preserved | Manga | No native equivalent | Independent of reader preferences and manga volume. |
 | Notes | Plain text, up to 4096 characters including protected markers | Notes | Notes | Choose the prose from either file, enter text, or clear it. Each document keeps its own trailing identity markers. |
 | Cover date | ISO date | Year/Month/Day | CoverDate | Editable, distinct from store date |
 | Publication date | Printed wording and calendar precision | None | None | Library only. Never substitutes for the cover or on-sale date. |
 | Publication frequency | One printable line, up to 255 characters | None | None | Library only. GCD Local and API issue details offer the exact wording, not a calculated series schedule. |
-| Cover prices | Up to 128 country and amount pairs | No native equivalent | Prices/Price and its country attribute | Add, reorder, correct, or remove entries. Country codes can repeat. Zero and decimal precision are preserved; the format has no currency field. |
+| Cover prices | Amount, ISO 4217 currency and country when known | No native equivalent | Prices/Price with country attribute | Keep currency in the library. Require a country for each projected row. Preserve order and zero amounts. |
 | Store date | ISO date | No native equivalent | StoreDate | Editable; does not overwrite the cover date |
 | Catalog page count | 0-1000000, up to three decimal places; append `?` for uncertainty | None | None | Library only, including exact whole counts. |
 | File page count | Read-only reader measurement | PageCount | PageCount | Derived separately for each comic file. |
@@ -971,7 +990,7 @@ does not authorize dropping preserved data or writing to a new field on import.
 | ComicInfo Pages | **All fields** counts the page entries recorded in the XML, not the physical pages in the book or reader progress. Bookmark text and page keys are not displayed in this summary. |
 | Metron LastModified | **All fields** shows the source timestamp from the XML. This is not the release date or the file modification time. |
 | Metron resource IDs | **All fields** counts entries with IDs, such as credits and tags. Series and issue provider identities are excluded. IDs cannot be assigned by position or inferred from a renamed label. |
-| Metron Series/VolumeCount | Use **Total volumes** in the series editor. Updating selected comic files is a separate series action. |
+| Metron Series/VolumeCount | Use **Total volumes** in the Series editor. With comic synchronization enabled, a shared change can queue eligible comics. |
 | Metron Series/AlternativeNames | Edit names and languages under **Alternate publication titles** in the series editor. With comic synchronization enabled, matching files update automatically. If **Review comic files** appears, check the per-file preview before approving changes. |
 
 These three archive summaries are read-only in the import and recovery editors.
@@ -1089,7 +1108,7 @@ local profile group, not a provider page. Unlinked names have an empty
 role list and no ID. Both fields work with issue, owned issue and file
 exports. CSV stores each list as JSON in one cell.
 
-**Utilities > Reconcile metadata > Character memberships** compares the
+**Utilities > Library Records > Reconcile library metadata > Character memberships** compares the
 saved issue list with the same provider's verified story and supplemental
 credits. The read-only preview groups names by issue and shows the original
 entry type and title. Check possible main-story names and aliases before

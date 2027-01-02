@@ -3,9 +3,17 @@
 For the agreed cross-workflow requirements, see the
 [Metadata Data Contract](METADATA_DATA_CONTRACT.md).
 
-Decision date: 2026-12-11. **Design, not a description of shipped behavior.**
-M0 records scope. M1 checkpoints the existing editor. Stop for review before
-the first migration. Names below describe logical tables, not final DDL.
+Decision date: 2026-12-11. **Historical design and delivery record, not a
+description of shipped behavior.** The milestones, field lists, rollout
+instructions and verification snapshots below describe their respective
+stages. They do not authorize a migration or define the current editor,
+provider policy or integration API. Names describe logical tables, not DDL.
+
+For current responsibilities use the [architecture index](ARCHITECTURE_OVERVIEW.md#1-related-standards).
+In particular, use the [field ownership rules](METADATA_DATA_CONTRACT.md#field-ownership-and-normalization),
+[utility boundaries](METADATA_DATA_CONTRACT.md#read-and-write-boundaries)
+and [LOCG guide](LOCG_METADATA_ENRICHMENT.md) rather than implementing an
+earlier milestone again.
 
 ## What the library owns
 
@@ -132,20 +140,8 @@ Series metadata refresh checks verified LOCG issue details regardless of Store
 date. Upcoming issues follow the same cache, request limits and access holds
 as published issues.
 
-LOCG uses one shared metadata request at a time. After each live attempt,
-persist two randomized deadlines: 10 to 20 seconds for interactive searches,
-edition results and issue counts, and 15 to 30 seconds for all other reads.
-Cache hits do not change either deadline. Allow 120 attempts per rolling hour.
-At 100 combined attempts, defer background sync and Overview work to reserve
-the last 20 for interactive use. Waiting interactive requests take precedence
-over the next background request, including during spacing waits, without
-interrupting an in-flight read or bypassing provider cooldowns. Static
-covers and search thumbnails share one separate download slot with at least
-five seconds between responses and new requests. Add Series, Link provider
-and series refresh can pause between catalog pages. Reuse cached pages of
-the same generation, and stop on errors or a provider hold. Only complete,
-validated catalogs can authorize an add, issue matching or a series update.
-Page progress counts raw entries, including variants, not library issues.
+See [LOCG request budgets and artwork](LOCG_METADATA_ENRICHMENT.md#request-budgets-and-artwork)
+for admission, spacing, interactive priority and paging rules.
 
 When adding, linking or explicitly refreshing from Metron, accept its explicit
 Comic Vine and GCD IDs as verified links when ownership and prior review
@@ -248,25 +244,8 @@ thumbnail attempts, full-size attempts and search thumbnail cache hits.
 New responses record the image type and ID, route label, HTTP status, outcome
 and available library IDs, never proxy credentials, URLs or response bodies.
 Library covers served from disk do not count as provider requests.
-Space LOCG artwork requests at least five seconds apart. If the saved
-catalog shows no matching primary cover, skip that source for the issue
-and representative series image until the catalog changes. Do not use a
-variant in its place or fetch details just to check for artwork.
-After HTTP 429 or a server error, keep repairs pending for at least five
-minutes and respect longer Retry-After delays. HTTP 401 requires artwork
-access confirmation in Settings > Metadata. After an artwork HTTP 403,
-queued repairs retry automatically after 30 seconds, up to three attempts
-for the same image type and ID. Background Activity counts down the wait.
-After three denials, skip that image; the installation remembers up to 256
-recent failures for 24 hours so shared covers do not restart the cycle.
-Consecutive denials across different images start a five-minute wait that
-doubles on further denials up to one hour. Longer Retry-After delays win.
-A successful response or confirmed missing image ends this backoff.
-A 404 or an explicit S3 NoSuchKey for the exact requested image
-is a missing image, not a global denial. Try the next verified source in
-artwork priority order even when LOCG is unavailable. Neither
-confirmation clears the other request type's hold or shortens a cooldown.
-Other providers can continue while LOCG waits.
+See [LOCG artwork recovery](LOCG_METADATA_ENRICHMENT.md#request-budgets-and-artwork)
+for missing images, retry limits and independent access holds.
 
 ### Linking a provider to an existing series
 
@@ -285,18 +264,11 @@ dates. Leave ambiguous editions, unnumbered issues and previous rejections for
 individual review. Check ownership again inside the transaction. Link all IDs
 for one issue together or none, without blocking independent siblings.
 
-Count matches by library issue, not by provider ID. Show the unmatched count
-with up to five issue numbers. After a successful catalog check, use that
-same response to fill missing library values on the series and newly linked
-issues. Use the Enrich utility's field list and safeguards, including
-intentional clears and classification protection. Only GCD Local may supply
-an automatic content rating. Record each field's source. Never follow a
-cross-link to another catalog or fetch a detail per issue for this step.
-
-Show the number of fields filled separately from issue links. If the library
-baseline fails validation, roll back all fills together but keep the confirmed
-links. Linking does not add issues, change monitoring, start downloads, write
-series.json or change comic files.
+Count matches by library issue, not by provider ID. Retain unresolved
+candidates for **Review matches**. Separate link confirmation from any
+subsequent [provider-specific refresh](SERIES_METADATA_EDITOR.md#refresh-priority).
+A link is not permission to bypass ownership, priority, protected clears,
+catalog checks or file synchronization settings.
 
 ### Linking an individual issue
 
@@ -319,35 +291,12 @@ current values after I/O in a short transaction. Keep the library and baseline
 in sync. A rejected or stale result cannot mutate either. Do not expand a
 catalog read into a detail request per issue during normal navigation.
 
-For the experimental LOCG provider, **Refresh metadata** is interactive only.
-Scheduled work and API-key automation never request LOCG pages. Configured
-providers retain priority. A verified LOCG series link and at least one
-verified issue in common are required to extend a standard series. Check
-every existing LOCG issue ID and designation against the complete catalog
-before adding missing numbers. Do not expand standalone editions, add
-variants, or attach an ID to an existing issue by number alone.
-
-Series refresh can fill missing store dates from the catalog and use an
-exact series result for title, start year and publisher. The queued issue
-step and individual issue refresh use the same eligibility check for
-summary, store date, catalog page count, credits and characters. One detail
-lookup can supply all eligible fields. Eligibility controls what may be
-saved, not what the editor can compare. For a released issue with verified
-links, series sync also fetches missing LOCG details when all five fields
-are already populated or protected. These comparison-only lookups reuse
-fresh details and respect the same request budget and access holds.
-Both paths preserve protected blanks and higher-priority values and use
-the ordinary file synchronization checks. Opening the editor never requests
-LOCG details. Fetch provider values prefers fresh cached results. Individual
-Refresh metadata checks upstream.
-
-Edition-specific choices stay in the editor. If a matching What's New
-release confirms the amount and currency, offer its price directly. For a
-bare dollar amount, require an explicit country and currency choice before
-changing the draft. Do not infer a currency, convert the price or fill it
-automatically. During an LOCG access hold a complete unexpired catalog
-can still be used with a notice, without contacting LOCG. A reference-only
-comparison from an earlier failure is not evidence for a refresh.
+For interactive comparisons, Store dates, scheduled catalog opt-in and
+provider holds, use the [LOCG guide](LOCG_METADATA_ENRICHMENT.md#live-provider-and-cache-boundaries).
+The early interactive-only milestone is not the scheduling policy. Distinguish
+a verified multi-volume catalog from one separately linked book. A title,
+number or variant listing alone cannot add an identity or prove ownership.
+See the [Issue editor](ISSUE_METADATA_EDITOR.md) for prices and edition checks.
 
 **Refresh library metadata** keeps the default local catalogs offline and
 unchanged. With experimental LOCG enabled, **Local catalogs + cached API
@@ -860,43 +809,10 @@ edit files or initiate acquisitions from these references.
 
 ### M7 utility contract
 
-**Utilities > Library Records > Refresh library metadata** replaces Enrich.
-**Missing values only** is the default. **Refresh existing metadata** also
-allows updates to unchanged provider-managed fields. Show the current and
-proposed values and provider before Apply. Never substitute a lower-priority
-source just because a higher-priority one is outside the selected catalogs.
-Protect manual edits, locks, deliberate clears and unresolved archive conflicts.
-The mode and field groups are part of the signed review, background job,
-recheck and resume. Older saved jobs retain their original missing-only scope.
-File synchronization, linking, artwork and catalog changes are separate actions.
-
-**Reconcile library metadata > Metadata conflicts** compares managed series
-folders and their issues, optionally filtered by series title. The alternative
-entry point after Refresh Apply uses the successfully updated records only.
-Both use the saved analysis queue. Previewing is read-only; the queue controls
-pause, resume and cancellation. Only complete previews allow decisions.
-
-Review Title, Summary, Cover date and Store date by source. Keep library and
-explicit XML choices are protected; incoming missing summaries and cover prices
-require the shared verified file evidence and retain their original provenance.
-Keep protected values, disagreements requiring specialist controls, optional
-Summary cleanup and checks on series.json separate. Use the existing publication,
-publisher, imprint, language and relationship reviews for their respective
-decisions. No archive or sidecar is written, queued or authorized.
-
-**Synchronize library metadata** runs a separate, offline preview. Choose
-series.json, managed CBZ files, or both. Start with a title filter, the whole
-managed library, the records successfully updated by a Refresh Apply job, or
-the issues with saved decisions in one conflict review. Never expand those
-handoffs to siblings or parent records. Show current records, review items,
-eligible changes and submitted jobs separately.
-
-An operator selects specific rows on the current page (up to ten). A series
-row covers its listed folders; a comic row covers ComicInfo.xml and
-MetronInfo.xml together. No rows are preselected. A signed selection can
-queue work once. Follow the write job in Queue and History; submitting a
-selection is not evidence that the files were written. Preview again after
-an interruption or a change to the approved evidence.
+The [library utility contract](METADATA_DATA_CONTRACT.md#read-and-write-boundaries)
+owns Refresh, Reconcile and Synchronize. The initial Enrich name survives
+in implementation identifiers. It is not a fourth operator workflow.
+The milestone notes below record workload-specific constraints and test cases.
 
 The single-page Refresh option is a
 read-only preview for one explicitly selected series. It inspects the series

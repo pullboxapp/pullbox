@@ -2,7 +2,7 @@
 
 **Author:** Adam Hernandez
 **Version:** 1.0
-**Last Modified:** 2026-05-15
+**Last Modified:** 2027-01-02
 
 ## Purpose
 
@@ -498,6 +498,25 @@ Recommended flow:
 
 ### 13.2 Required standard
 
+- Update the owning guide with the behavior it describes. The
+  [architecture index](ARCHITECTURE_OVERVIEW.md#1-related-standards) owns
+  navigation: give each companion guide one entry there. Link to that
+  guide rather than restating its policy in multiple places.
+- Distinguish current behavior, product requirements and historical designs.
+  Date verification snapshots; do not roll their dates forward when editing
+  prose. Update an existing **Last Modified** header on the day of the edit.
+  Document versions are not application release numbers.
+- For workflow changes, verify labels, prerequisites, settings, defaults,
+  persistence, background effects, failure and recovery against code and
+  tests. Distinguish an internal browser request from a supported public
+  operation, a saved decision from file approval, and queuing from success.
+- Run `.venv/bin/pytest -q tests/unit/test_development_docs.py`. The offline
+  checks compare the index to the directory, check relative Markdown links,
+  images and heading fragments, and compare the public API table to the
+  router with Reading enabled. They do not check external sites or prove
+  that instructions match runtime behavior. Include new referenced assets
+  in the same change. For public API changes also qualify both reader modes
+  with `tests/integration/metadata_identity/test_api_v2_qualification.py`.
 - Comments explain why, not what.
 - Avoid comments that repeat obvious code.
 - Public classes and complex functions should have docstrings.

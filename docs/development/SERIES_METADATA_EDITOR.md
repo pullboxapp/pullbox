@@ -1,15 +1,18 @@
 # Series Metadata Editor
 
-This milestone edits one series and its eligible `series.json` outputs. Comic-file
-propagation and bulk editing remain separate. Anna verification is parked.
+Edit the series record here. For issue-specific properties use the
+[Issue editor](ISSUE_METADATA_EDITOR.md). For bulk updates use the
+[library utilities](METADATA_DATA_CONTRACT.md#read-and-write-boundaries).
+A save can also queue [file updates](SERIES_METADATA_PROPAGATION.md).
 
 ## Publication classification
 
-The series and issue detail API responses include a read-only `classification`.
-It is not the legacy series or issue type used by matching and naming. For
-example, a hardcover omnibus can be a book, a collected edition, an omnibus
-and a hardcover at the same time. An absent value means unknown. Standard
-does not establish a binding, and a numbered book is not a series volume.
+The internal Series and Issue detail responses include a read-only
+`classification`. A book can be a collected edition, an omnibus and a
+hardcover at the same time. These facts are distinct from legacy types used
+for import, tracking and naming. Standard does not establish a binding, and
+a numbered book is not the series run. The [public API](API_V2.md) has a
+separate response contract.
 
 The `publication_classifications` table stores normalized observations and
 original labels per verified provider link and source. Deleting the link
@@ -20,12 +23,12 @@ designation in place of an issue title. LOCG can supply edition suffixes
 and physical details separately. These observations describe catalog entries,
 not which printing or file the user owns.
 
-Detail reads resolve fields using core metadata priority at each level. Issue
-facts override inherited defaults without updating the series or siblings.
-The response reports sources, inherited fields and disagreements. Protected
-library bindings and issue edition formats, including protected clears, are
-respected. This projection makes no provider calls, does not fill titles,
-and does not modify XML, sidecars, filenames or legacy types.
+The classification response summarizes evidence, provenance, inherited
+fields and disagreements without contacting providers or writing data.
+Provider priority ranks eligible observations; this projection does not
+replace accepted values at display time. Explicit issue values and protected
+blanks take precedence over defaults. Keep unresolved evidence separate from
+editable fields and do not infer ownership from a classification.
 
 ## Standalone LOCG editions
 
@@ -86,20 +89,18 @@ library or selected destinations changed since the form loaded, nothing is
 saved. **Review latest values** reloads the saved values without discarding
 the draft. Saving still requires a fresh server check of the exact edits and destinations.
 
-For a numbered book collection such as the nine-book Scholastic edition of
-*Bone*, choose **Volume** in the **Type** field (or leave it if already set). Check
-**Apply Volume to eligible issues**, then **Review issue changes** to see how many
-issue records will change. Only **Confirm and save** applies them.
-Saving the series type without the checkbox does
-not reclassify issues. The correction affects library search targets, not the
-comic files. For releases named `Cartoon.Books-Bone`, add `Cartoon Books-Bone`
-under **Alternate Names** on the series page. Publisher alone is not used to
-guess a book's type.
+The editor does not expose legacy Type or bulk issue reclassification.
+**Series volume** identifies the run and **Total volumes** is its catalog
+count of volumes. A book's **Volume designation** and **Volume number**
+belong on the issue, not the series. Use **Alternate Names** for search
+aliases, not alternate publication titles or the publisher.
 
-The default destination is **Library and series.json**. Only eligible managed folders are written. **Library only** is an
-explicit choice, including for reference-only libraries. It allows copying
-eligible file values but never writes or approves a file destination. When
-files are destinations their existing preview and change guards still apply.
+Read **File synchronization** before saving. **Settings > Metadata > Refresh
+policy** controls **Synchronize series.json** and **Synchronize comic files**
+independently. Either, both or neither can be enabled. The first controls
+eligible managed sidecars; the second can queue updates to managed CBZ files
+when shared fields change. Disabling sidecars alone does not prevent comic
+updates. See the [destination matrix](SERIES_METADATA_PROPAGATION.md#operator-workflow).
 
 **Saved source** beside a library value identifies where that particular value
 came from, not every provider linked to the series. It can name a provider,
@@ -186,8 +187,9 @@ Series refresh also considers publisher-scoped imprints, country, publication
 frequency and notes, color, dimensions, paper stock, binding, year certainty
 and complete keyword lists when the linked series details supply them.
 Certainty applies only to the corresponding year. Issue frequency and
-individual story genres are not series facts. Alternate publication titles
-and genres still come from the editor or a reviewed sidecar, not search aliases.
+individual story genres are not series facts. Verified series evidence can
+contribute genres and keywords. Alternate publication titles are not search
+aliases. See [field ownership](METADATA_DATA_CONTRACT.md#field-ownership-and-normalization).
 
 New series with both Comic Vine and GCD identities can use a verified publisher
 relationship when both local catalogs are enabled. The series titles and start
@@ -201,7 +203,7 @@ The series publisher retains the exact cover labels as evidence through refresh.
 The individual issue's cover brands and indicia publisher remain separate.
 Conflicting values or missing evidence leave the original selection intact.
 This is not a global alias: a label can publish independently on other series.
-For existing series, **Utilities > Reconcile library metadata** offers a separate
+For existing series, **Utilities > Library Records > Reconcile library metadata** offers a separate
 **Apply selected relationships** action. Only verified series can be selected.
 The preview expires after 15 minutes and is bound to the operator. Apply checks
 both local catalogs again before locking the selected series. Changes to the
@@ -261,7 +263,7 @@ If the editor cannot confirm a save, use **Check saved values**. This reads
 only the library and shows each reviewed field beside its saved value and
 current override status. A matching value is not proof that this particular
 request saved it. No job is created and no sidecar is checked or written.
-If sidecars were selected, **View sidecar jobs** opens Utilities. To apply
+If sidecar synchronization is enabled, **View sidecar jobs** opens Utilities. To apply
 another edit, choose **Review changes again** to preview the retained draft,
 then explicitly apply it.
 
@@ -272,15 +274,13 @@ the new folder's recorded identity and the saved provider identities. An
 already-tracked series, pre-existing sidecar, replaced directory, changed
 identity or active import never triggers a replacement write. If output is
 blocked, **Review series folder** opens the saved series for sidecar review;
-do not repeat Add. Import review, automatic Watch additions, and legacy/API-key
-adds do not create sidecars. This option is independent of manual refresh.
+do not repeat Add. Import review and automatic Watch additions do not use
+this one-time choice. There is no public API operation for adding a series.
 
-**Settings > Metadata > Refresh policy > Write series.json on manual refresh** is
-off by default. When enabled, clicking **Refresh metadata** on a series saves
-the library metadata first, then updates eligible managed folders from the same
-saved snapshot. Unchanged sidecars are not rewritten. This does not change
-comic files, run during scheduled refresh or import, or grant file writes to
-API-key clients.
+On manual **Refresh metadata**, **Synchronize series.json** controls updates
+to eligible managed folders from the saved snapshot. This setting does not
+govern comic XML, scheduled refresh, import or an explicit Synchronize review.
+Unchanged sidecars are not rewritten.
 
 Checking a provider again can advance the library's observation time without
 changing its metadata. That alone counts as **already current** and leaves the
@@ -306,32 +306,29 @@ fresh preview with remaining changes enables **Write series.json** again.
 | Series title and sorting title | Library and canonical sidecar; never renames folders or comics |
 | Publisher and description | Library and canonical sidecar; does not edit issue summaries |
 | Imprint | Use exact aliases within the selected publisher, such as Vertigo Comics to Vertigo under DC Comics. Issues with an unlocked, empty imprint inherit the series label without copying the value. Explicit issue imprints and protected blanks take precedence. |
-| Start/end year, status and series type | Validated series values and canonical sidecar |
-| Start/end year certainty | Not shown in the editor. Saved certainty stays with its original year. Replacing or clearing a year removes the old certainty for that year only. |
-| Country and publication frequency | Series facts, not an edition's price region or an individual issue's indicia frequency. |
-| Color, dimensions, paper stock and binding | Text as reported for the series, not inferred from a particular comic. |
+| Start/end year and status | Series values. Year certainty is not editable separately; changing or clearing a year removes only its old certainty. |
+| Distribution | Series default. An issue can override it or protect a blank. |
+| Country and language | Standardize recognized values to ISO 3166-1 alpha-2 and ISO 639-1 codes. Display names are labels, not extra stored values. |
 | Publication notes | Multiline series notes, separate from the description. |
-| Genres | One per line, without commas. Manual or verified `series.json` values. |
-| Keywords | One per line, including any commas. Also offers complete lists from linked GCD series details. |
-| Archive format | Publication format, distinct from Pullbox's internal series type |
-| Volume and language | Stored in `series.volume` and `series.language` as text. The baseline retains provenance and protection, including locked blanks. |
-| Total volumes | Positive integer in `series.volume_count`, independent of the volume label and catalog issue count. Saving updates only the chosen library/sidecar destinations. |
-| Alternate publication titles | Ordered title/language pairs (for example, `Le Port` / `fr`). Save to the library only or also to the verified Pullbox snapshot in `series.json`. Reordering, clearing or restoring these titles does not change matching aliases, provider identities or comic files. |
+| Genres and keywords | Independent lists. A genre cannot contain a comma; a keyword can. Both can supply issue defaults. Only genres can project to comic XML. |
+| Series volume | Series run label, independent of a numbered book. |
+| Total volumes | Positive integer in `series.volume_count`, distinct from issue count. Can project to MetronInfo. |
+| Alternate publication titles | Ordered title/language pairs. Separate from search aliases. Eligible for the Pullbox sidecar snapshot and guarded MetronInfo propagation. |
+| Legacy type, format, publication frequency and physical descriptions | Retained for compatibility or evidence, not Series editor controls. Edit physical details and printed frequency on the issue. |
 | Issue count | Protected catalog value; editing metadata cannot create catalog rows |
 | Provider IDs and cover artwork | Protected; use validated provider linking or artwork workflow |
 | Aliases and safe custom JSON | Preserved; not a raw JSON editor |
 
 Genres and keywords each accept up to 128 distinct entries of up to 255 characters.
 Choosing a list replaces that field only. Its source and refresh lock are independent
-of the other list. Explicit edits write ordered JSON arrays when saving to
-`series.json`. They never change individual issues or comic archives.
+of the other list. Sidecars store ordered JSON arrays. A change to an
+inherited list is not a manual edit to each issue.
 
 ## Safety Boundary
 
-The editor changes no issue records, archive members, reading progress, import
-history, ownership, filenames or folder names. It does not convert, download,
-delete or move comics. Mixed folders, referenced files, read-only roots and
-active import/archive mutations retain their existing write protections.
+The editor does not move, convert, rename, download or delete comics, change
+ownership, reset progress or rewrite import history. Mixed folders, referenced
+files, read-only roots and active mutations retain their write protections.
 
 One reviewed series snapshot supplies the canonical metadata and sidecar output.
 Revisions, identity and destination evidence are rechecked before publication.
@@ -363,10 +360,9 @@ is recognized by its exact contents and is not rewritten. Changed library values
 folder ownership or unexpected sidecar contents require a new preview.
 
 Safe unknown JSON content is retained. Invalid or identity-conflicting sidecars
-are not overwritten. Library-only editing is not permission to repair or replace
-those files. ComicInfo.xml and MetronInfo.xml remain unchanged by this editor.
-Explicit shared-field propagation is a separate action documented in
-[Series Metadata Propagation](SERIES_METADATA_PROPAGATION.md).
+are not overwritten. Choosing a file value as evidence does not authorize
+repairing its source. [Comic synchronization](SERIES_METADATA_PROPAGATION.md)
+is a separate background operation with its own eligibility and review rules.
 
 Explicitly edited descriptive fields also update their recognized legacy JSON
 aliases, including `summary`/`description`. Unselected aliases and unrelated custom

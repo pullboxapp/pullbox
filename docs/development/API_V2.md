@@ -19,10 +19,13 @@ a key. Browser endpoints do not accept API keys.
 ## Operations
 
 Paths below are relative to `/api/v2`. All operations require a valid key.
-`GET /capabilities` reports the operations available to that specific key.
+Start with `GET /capabilities` to discover the operations available to that
+key on this installation. It requires no additional grant. The four grants
+below do not permit changes to library metadata, downloads or import jobs.
 
 | Permission | Operations |
 | --- | --- |
+| Any valid key | GET `/capabilities` |
 | `library:read` | GET `/library/stats`, `/series`, `/series/{series_id}`, `/issues`, `/issues/{issue_id}` |
 | `library:read` | GET `/story-arcs`, `/story-arcs/{arc_id}`, `/story-arcs/{arc_id}/memberships` |
 | `library:read` | GET `/pull-list`, `/whats-new` (cached releases) |
@@ -60,5 +63,6 @@ Register only approved integration operations in the public router. Use a
 single `Require` dependency and its permission declaration for each operation.
 Authorization, capabilities and OpenAPI must agree. Keep browser, setup,
 key-management and infrastructure handlers off the public router. Test the
-exact method and path set with Reading enabled and disabled. Hiding a handler
-from the schema does not retire it.
+exact method and path set with Reading enabled and disabled. Keep the table
+above in sync with the router, including the required permissions. Hiding
+a handler from the schema does not retire it.

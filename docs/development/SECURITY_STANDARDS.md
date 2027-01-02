@@ -2,7 +2,7 @@
 
 **Author:** Adam Hernandez
 **Version:** 1.3
-**Last Modified:** 2026-07-29
+**Last Modified:** 2027-01-02
 
 ## Purpose
 
@@ -201,7 +201,8 @@ that lock down important behavior.
 
 - [ ] Raw API keys are never stored after creation.
 - [ ] API key creation uses a CSPRNG.
-- [ ] SHA-256 hash comparison is the only lookup path.
+- [ ] New keys use the current keyed HMAC-SHA-256 lookup. A previous
+      credential cannot authenticate or inherit grants after an upgrade.
 - [ ] Expiry and revocation are enforced on every authenticated request.
 - [ ] `last_used_at` updates only on successful use.
 - [ ] Malformed API-key headers are rejected before database lookup.
