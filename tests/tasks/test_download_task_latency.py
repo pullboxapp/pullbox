@@ -1424,7 +1424,6 @@ class TestPostProcessingIntegrityCheck:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         import pullbox.core.file_ops as file_ops
-        import pullbox.core.library_policy as library_policy
         import pullbox.tasks.download_task as download_task
 
         release_path = _create_valid_cbz(
@@ -1446,18 +1445,14 @@ class TestPostProcessingIntegrityCheck:
 
         monkeypatch.setattr(download_task, "logger", _FakeLogger())
         monkeypatch.setattr(file_ops, "register_library_file", fake_register_library_file)
-        monkeypatch.setattr(
-            library_policy,
-            "load_library_ingest_policy",
-            AsyncMock(
-                return_value=SimpleNamespace(
-                    skip_existing_files=True,
-                    post_processing_method="move",
-                )
-            ),
-        )
 
         async with db_factory() as session:
+            session.add_all(
+                [
+                    SystemConfig(key="skip_existing_files", value="true", value_type="bool"),
+                    SystemConfig(key="post_processing_method", value="move", value_type="string"),
+                ]
+            )
             root = LibraryRoot(name="Comics", path=str(library_root_path), enabled=True)
             session.add(root)
             await session.flush()
